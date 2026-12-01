@@ -488,8 +488,8 @@ def _mask_pii_leaf(text: str, field_type: str, ctx: _Pass) -> str:
     only on card numbers: a real token's body holds such a run about once in
     10^8 (a second pass turns it into the label), but a random hex id far more
     often -- about 2% of 24-digit ones, 3% at 32, 4% at 40 and 7% at 64 --
-    and each of those is its label, not its token. A canonical UUID is exempt
-    (`holds_pan_run`).
+    and each of those is its label, not its token. A canonical UUID or a W3C
+    traceparent is exempt (`holds_pan_run`).
 
     A credential is the exception: shaped like a PAN it is masked whole, in
     every pack. Truncation shows ten digits of it -- the saved card's
