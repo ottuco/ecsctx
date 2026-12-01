@@ -7,7 +7,7 @@ import pytest
 from django.contrib.auth.models import AnonymousUser
 from django.urls import path, re_path
 from rest_framework.authentication import BaseAuthentication
-from rest_framework.exceptions import AuthenticationFailed, Throttled, ValidationError
+from rest_framework.exceptions import AuthenticationFailed, PermissionDenied, Throttled, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.renderers import BrowsableAPIRenderer, JSONRenderer
 from rest_framework.response import Response
@@ -244,6 +244,19 @@ class _RefusingAuth(BaseAuthentication):
         return 'Bearer realm="api"'
 
 
+DENIAL = "Ottu staff have no access to this merchant."
+
+
+class _DenyingAuth(BaseAuthentication):
+    """Credential valid, caller refused: an authenticator may refuse with 403 rather than 401 (#162363)."""
+
+    def authenticate(self, request):
+        raise PermissionDenied(DENIAL)
+
+    def authenticate_header(self, request):
+        return 'Bearer realm="api"'
+
+
 class _CrashingAuth(BaseAuthentication):
     def authenticate(self, request):
         raise RuntimeError("authenticator crashed")
@@ -259,6 +272,10 @@ class _RefusedView(APIView):
 
 class _CrashedView(_RefusedView):
     authentication_classes = [_CrashingAuth]
+
+
+class _DeniedView(_RefusedView):
+    authentication_classes = [_DenyingAuth]
 
 
 class _NegotiatingRefusedView(_RefusedView):
@@ -319,6 +336,14 @@ class TestAuthenticationRefusal:
                 # undecorated DRF refuses it, and so does the decorated view now.
                 id="open-view-refuses-a-bad-credential",
             ),
+            pytest.param(
+                _DeniedView,
+                {},
+                (403, {"detail": DENIAL}, "application/json", None),
+                # The authenticator's 403 used to be swallowed by the user lookup, and
+                # IsAuthenticated then answered 401 as if no credential had come.
+                id="permission-denied-in-the-authenticator-keeps-its-403",
+            ),
         ],
     )
     def test_a_decorated_view_answers_as_an_undecorated_one(self, view, headers, expected):
@@ -342,6 +367,23 @@ class TestAuthenticationRefusal:
         assert warning.args == ("api response sent: %s %s (%s)", "GET", "/ping/", 401)
         assert warning.kwargs["http"]["response"]["status_code"] == 401
         assert warning.kwargs["http"]["response"]["body"] == {"detail": REFUSAL}
+
+    def test_a_denied_request_is_logged_once_without_a_user(self):
+        request = APIRequestFactory().get("/ping/")
+        with patch("ecsctx.contrib.django.decorators.logger") as mock_logger:
+            api_logging(_DeniedView).as_view()(request)
+
+        received = [
+            call
+            for call in mock_logger.info.call_args_list
+            if call.kwargs["ecs_event"]["action"] == "api.request_received"
+        ]
+        assert [(c.args, "user" in c.kwargs) for c in received] == [
+            (("api request received: %s %s", "GET", "/ping/"), False)
+        ]
+        warning = mock_logger.warning.call_args
+        assert warning.args == ("api response sent: %s %s (%s)", "GET", "/ping/", 403)
+        assert warning.kwargs["http"]["response"]["body"] == {"detail": DENIAL}
 
     def test_an_authenticator_crash_is_the_same_with_and_without_the_decorator(self):
         for view in (_CrashedView, api_logging(_CrashedView)):
