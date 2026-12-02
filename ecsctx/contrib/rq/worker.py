@@ -56,8 +56,7 @@ class LogContextWorker(Worker):
             self._log_context_token = None
 
     def _set_job_context(self, job) -> None:
-        # RQ retries the dequeue after a Redis connection error, without running
-        # the job it already took: that job's context must not stay set.
+        # Defence against RQ changes: no earlier job's context may stay set.
         self._reset_job_context()
         try:
             captured = job.kwargs.get(LOG_CONTEXT_KEY)
