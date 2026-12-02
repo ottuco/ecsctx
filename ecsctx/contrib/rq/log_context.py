@@ -46,15 +46,17 @@ def _isolated_structlog_contextvars():
             structlog.contextvars.bind_contextvars(**saved)
 
 
-def _job_log_context(job_id: str | None, captured: dict) -> LoggingContext:
+def _job_log_context(
+    job_id: str | None, captured: dict, span_id: str | None = None
+) -> LoggingContext:
     """The context a job queued from a request logs with.
 
-    The request's context, the request's trace id and the job id, under a new
-    span of the job's own.
+    The request's context, the request's trace id and the job id, under a span
+    of the job's own: `span_id` when one is given, otherwise a new one.
     """
     ctx_dict = dict(captured.get("ctx") or {})
     # new span id for job as it will be in different container/service/space.
-    ctx_dict["span_id"] = str(uuid.uuid4())
+    ctx_dict["span_id"] = span_id or str(uuid.uuid4())
 
     extra = dict(ctx_dict.get("extra") or {})
     if trace_id := captured.get("trace_id"):
@@ -104,7 +106,15 @@ def with_log_context(func):
             return func(*args, **kwargs)
 
         if log_context_data:
-            ctx = _job_log_context(job_id, log_context_data)
+            # LogContextWorker already set this job's context: keep its span, so
+            # RQ's own lines and the job's lines share one span.id.
+            bound = get_logging_context()
+            worker_span = (
+                bound.span_id
+                if job_id and bound.extra.get("rq_job", {}).get("id") == job_id
+                else None
+            )
+            ctx = _job_log_context(job_id, log_context_data, span_id=worker_span)
         else:
             ctx = LoggingContext(extra={"rq_job": {"id": job_id}})
 
