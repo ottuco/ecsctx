@@ -37,6 +37,13 @@ class LogContextWorker(Worker):
         # Done after `super().__init__()`, which checks the queues' class.
         self.queue_class = _set_context_on_dequeue(self.queue_class, self)
 
+    def work(self, *args, **kwargs):
+        try:
+            return super().work(*args, **kwargs)
+        finally:
+            # RQ can stop the worker after taking a job and before running it.
+            self._reset_job_context()
+
     def execute_job(self, job, queue):
         try:
             super().execute_job(job, queue)
