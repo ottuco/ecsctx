@@ -109,9 +109,10 @@ def with_log_context(func):
             # LogContextWorker already set this job's context: keep its span, so
             # RQ's own lines and the job's lines share one span.id.
             bound = get_logging_context()
+            rq_job = bound.extra.get("rq_job")
             worker_span = (
                 bound.span_id
-                if job_id and bound.extra.get("rq_job", {}).get("id") == job_id
+                if job_id and isinstance(rq_job, dict) and rq_job.get("id") == job_id
                 else None
             )
             ctx = _job_log_context(job_id, log_context_data, span_id=worker_span)
