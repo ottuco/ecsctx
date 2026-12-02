@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.17.5 (2026-12-02)
+
+### Fixes
+- fix(django): api_logging keeps the authenticator's refusal reason (#162363) (#94) (bcec676)
+
+
 ## v0.17.4 (2026-12-02)
 
 ### Fixes
