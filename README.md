@@ -764,10 +764,33 @@ class RQHandler:
         return queue.enqueue(func, **kwargs)
 ```
 
+### Worker Lines (`LogContextWorker`)
+
+`@with_log_context` sets the request's context only while the job function runs.
+RQ writes a job's dequeue line before that, and its `Job OK` and `Result is kept`
+lines after it, so on a plain worker those three lines carry the worker's own trace.
+Start the worker with `LogContextWorker` and they carry the request's context too:
+
+```bash
+# django_rq
+python manage.py rqworker default --worker-class ecsctx.contrib.rq.LogContextWorker
+
+# rq
+rq worker default --worker-class ecsctx.contrib.rq.LogContextWorker
+```
+
+- A job queued from a request: RQ's three lines and the job's own lines carry the
+  request's `trace.id` and one new `span.id`, shared by all of them.
+- A job queued with no captured context: nothing is set, so its lines log as on a
+  plain worker.
+- The worker keeps the queue class it is given (django_rq's `DjangoRQ` included),
+  so no `--queue-class` is needed.
+
 ### Context Propagation Details
 
 - **Captures**: `LoggingContext` + `trace_id`
-- **Restores**: `LoggingContext` + new `span_id` + `rq_job.id` in extra
+- **Restores**: `LoggingContext` + new `span_id` + `rq_job.id` in extra (under
+  `LogContextWorker`, the worker's `span_id` for that job)
 - **Passed via**: `kwargs[LOG_CONTEXT_KEY]`
 
 ---
@@ -2388,6 +2411,7 @@ from ecsctx.contrib.rq import (
     with_log_context,       # Decorator for RQ job functions
     capture_log_context,    # Capture context for manual enqueue
     LOG_CONTEXT_KEY,        # Key used in kwargs for context data
+    LogContextWorker,       # Worker class: RQ's own job lines carry the context too
 )
 ```
 
@@ -2503,7 +2527,8 @@ ecsctx/
     │   └── log_context.py     # install_celery_hooks, signal handlers
     └── rq/
         ├── __init__.py        # RQ exports
-        └── log_context.py     # @with_log_context, capture_log_context
+        ├── log_context.py     # @with_log_context, capture_log_context
+        └── worker.py          # LogContextWorker
 ```
 
 ---
