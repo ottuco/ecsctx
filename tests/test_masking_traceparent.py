@@ -8,6 +8,7 @@ import pytest
 from ecsctx.masking.config import configure_masking_packs
 from ecsctx.masking.filters import MaskPIIFilter
 from ecsctx.masking.patterns import ALL_PACKS, holds_pan_run, mask_by_patterns, rules_for
+from ecsctx.masking.tokens import make_label
 from ecsctx.pii import configure_pii, tokenize
 from ecsctx.processors import mask_sensitive_data
 
@@ -62,6 +63,15 @@ class TestTheQaSamples:
         configure_pii(token_keyset_path=token_keyset_path, env="test")
         assert MaskPIIFilter()._mask_dict({key: traceparent}) == {key: tokenize(traceparent, field_type)}
 
+    @pytest.mark.parametrize("version", ["01", "12", "62", "99", "0a", "a1", "fe", "ff"])
+    @pytest.mark.parametrize("traceparent", QA_SAMPLES)
+    def test_any_version_is_left_whole(self, version, traceparent):
+        traceparent = f"{version}{traceparent[2:]}"
+        assert _masked_twice(f"traceparent={traceparent}") == f"traceparent={traceparent}"
+        masked = mask_sensitive_data(None, "info", {"headers": {"traceparent": traceparent}})
+        assert masked["headers"] == {"traceparent": traceparent}
+        assert not holds_pan_run(traceparent)
+
     @pytest.mark.parametrize("traceparent", QA_SAMPLES)
     def test_a_real_log_call_keeps_it(self, rendered, traceparent):
         output = rendered(lambda: logging.getLogger("utils").warning("traceparent=%s card=%s", traceparent, PAN))
@@ -94,6 +104,15 @@ class TestStillMasked:
         masked = mask_sensitive_data(None, "info", {"headers": {"traceparent": ALL_DIGITS}})
         assert PAN not in masked["headers"]["traceparent"]
 
+    @pytest.mark.parametrize(("key", "field_type"), [("payment_id", "payment_id"), ("client_secret", "secret")])
+    @pytest.mark.parametrize("traceparent", QA_SAMPLES)
+    def test_inside_a_longer_value_under_a_pii_key_it_is_the_label(
+        self, token_keyset_path, key, field_type, traceparent
+    ):
+        configure_pii(token_keyset_path=token_keyset_path, env="test")
+        masked = MaskPIIFilter()._mask_dict({key: f"trace {traceparent}"})
+        assert masked == {key: f"[{make_label(field_type)}]"}
+
 
 def test_ten_thousand_traceparents_are_left_as_sent():
     rng = random.Random(162406)
@@ -102,7 +121,7 @@ def test_ten_thousand_traceparents_are_left_as_sent():
         trace_id = f"{rng.getrandbits(128):032x}"
         if trace_id.isdigit():
             continue
-        traceparents.append(f"00-{trace_id}-{rng.getrandbits(64):016x}-01")
+        traceparents.append(f"{rng.getrandbits(8):02x}-{trace_id}-{rng.getrandbits(64):016x}-01")
     assert [value for value in traceparents if holds_pan_run(value)] == []
     for context in ("traceparent={}", "headers {}", '{{"traceparent": "{}"}}'):
         lines = [context.format(value) for value in traceparents]
