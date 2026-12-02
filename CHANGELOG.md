@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.17.4 (2026-12-02)
+
+### Fixes
+- fix(masking): a W3C traceparent is never read as a card number (#162406) (#95) (c7d16a1)
+
+
 ## v0.17.3 (2026-11-25)
 
 ### Fixes
