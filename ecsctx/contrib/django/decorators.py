@@ -1,6 +1,6 @@
 import structlog
 from ipware import get_client_ip
-from rest_framework.exceptions import Throttled, ValidationError
+from rest_framework.exceptions import APIException, Throttled, ValidationError
 from rest_framework.response import Response
 
 from ecsctx.contrib.django.routes import loggable_path
@@ -152,7 +152,6 @@ def api_logging(view_cls):
                     "request": {
                         "method": request.method,
                         "headers": dict(request.headers),
-                        "body": request.data if request.data else None,
                     }
                 },
                 "url": {"path": loggable_path(request)},
@@ -168,18 +167,40 @@ def api_logging(view_cls):
             # Reading `request.user` up front ran authentication first and
             # swallowed its refusal: DRF then answered NotAuthenticated instead of
             # the authenticator's reason (#162363).
+            #
+            # The body is read only once DRF accepted the request: read first, a
+            # malformed body answered 400 to a caller whose token was refused,
+            # where an undecorated view answers 401. A refused request is logged
+            # without its body. A body that fails to parse after acceptance still
+            # raises, as before, once the line is written.
+            accepted = False
+            parse_error = None
             try:
-                return super().initial(request, *args, **kwargs)
+                super().initial(request, *args, **kwargs)
+                accepted = True
             finally:
+                body = None
+                if accepted:
+                    try:
+                        body = request.data or None
+                    except APIException as exc:
+                        parse_error = exc
+                log_kwargs["http"]["request"]["body"] = body
                 if fields := _log_user(_resolved_user(request)):
                     log_kwargs["user"] = fields
-
-                logger.info(
-                    "api request received: %s %s",
-                    request.method,
-                    _route(request),
-                    **log_kwargs,
-                )
+                # A logging failure must never replace the answer, least of all
+                # an exception DRF is about to turn into a 401 or a 406.
+                try:
+                    logger.info(
+                        "api request received: %s %s",
+                        request.method,
+                        _route(request),
+                        **log_kwargs,
+                    )
+                except Exception:  # noqa: BLE001, S110 - logging never alters request handling
+                    pass
+            if parse_error is not None:
+                raise parse_error
 
         def dispatch(self, request, *args, **kwargs):
             if request.method == "OPTIONS":

@@ -385,6 +385,24 @@ class TestAuthenticationRefusal:
         assert warning.args == ("api response sent: %s %s (%s)", "GET", "/ping/", 403)
         assert warning.kwargs["http"]["response"]["body"] == {"detail": DENIAL}
 
+    def test_a_refused_token_with_a_malformed_body_answers_401_not_400(self):
+        """The body is read only after DRF has authenticated: a refused caller hears the refusal, as from an
+        undecorated view, not a parse error about a body nobody will read."""
+
+        def answer(view):
+            request = APIRequestFactory().post("/ping/", data="{not json", content_type="application/json")
+            response = view.as_view()(request)
+            return response.status_code, response.data
+
+        assert answer(_RefusedView) == answer(api_logging(_RefusedView)) == (401, {"detail": REFUSAL})
+
+    def test_a_failing_log_line_never_replaces_the_refusal(self):
+        with patch("ecsctx.contrib.django.decorators.logger") as mock_logger:
+            mock_logger.info.side_effect = RuntimeError("log sink down")
+            outcome = _outcome(api_logging(_RefusedView))
+
+        assert outcome == (401, {"detail": REFUSAL}, "application/json", 'Bearer realm="api"')
+
     def test_an_authenticator_crash_is_the_same_with_and_without_the_decorator(self):
         for view in (_CrashedView, api_logging(_CrashedView)):
             with pytest.raises(RuntimeError, match="authenticator crashed"):
