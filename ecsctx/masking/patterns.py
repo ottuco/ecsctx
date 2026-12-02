@@ -701,9 +701,10 @@ _UUID = re.compile(
 # How far before a run a UUID holding its first digit can start, and how far
 # past its end a UUID's closing boundary is read.
 _UUID_LENGTH = 36
-# A W3C traceparent with a hex letter in its trace id, as for a UUID (#162406).
+# A W3C traceparent, any version, with a hex letter in its trace id, as for a
+# UUID (#162406).
 _TRACEPARENT = re.compile(
-    r"(?<![0-9A-Za-z])00-(?=[0-9]{0,31}[A-Fa-f])"
+    r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}-(?=[0-9]{0,31}[A-Fa-f])"
     r"[0-9A-Fa-f]{32}-[0-9A-Fa-f]{16}-[0-9A-Fa-f]{2}"
     r"(?![0-9A-Za-z])"
 )
