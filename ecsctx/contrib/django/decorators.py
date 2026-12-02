@@ -1,6 +1,6 @@
 import structlog
 from ipware import get_client_ip
-from rest_framework.exceptions import Throttled, ValidationError
+from rest_framework.exceptions import APIException, Throttled, ValidationError
 from rest_framework.response import Response
 
 from ecsctx.contrib.django.routes import loggable_path
@@ -33,6 +33,16 @@ def _log_user(user):
     if name:
         fields["name"] = name
     return fields
+
+
+def _resolved_user(request):
+    """The user DRF's authentication resolved for ``request``, or ``None``.
+
+    Never ``request.user``: before authentication has run (a request refused
+    earlier, by content negotiation or versioning) that property authenticates,
+    and a refusal raised from a logging line would replace the response.
+    """
+    return vars(request).get("_user") if request is not None else None
 
 
 def _route(request):
@@ -142,7 +152,6 @@ def api_logging(view_cls):
                     "request": {
                         "method": request.method,
                         "headers": dict(request.headers),
-                        "body": request.data if request.data else None,
                     }
                 },
                 "url": {"path": loggable_path(request)},
@@ -152,23 +161,46 @@ def api_logging(view_cls):
             if user_agent:
                 log_kwargs["user_agent"] = {"original": user_agent}
 
-            # `request.user` triggers DRF's lazy authentication, which can raise
-            # (AuthenticationFailed) before super().initial() handles it — guard so
-            # logging never alters request handling.
+            # Logging must not change how a request is answered, so DRF
+            # authenticates in its own order (content negotiation, versioning,
+            # then authentication) and the line names the user it resolved.
+            # Reading `request.user` up front ran authentication first and
+            # swallowed its refusal: DRF then answered NotAuthenticated instead of
+            # the authenticator's reason (#162363).
+            #
+            # The body is read only once DRF accepted the request: read first, a
+            # malformed body answered 400 to a caller whose token was refused,
+            # where an undecorated view answers 401. A refused request is logged
+            # without its body. A body that fails to parse after acceptance still
+            # raises, as before, once the line is written.
+            accepted = False
+            parse_error = None
             try:
-                user = request.user
-            except Exception:
-                user = None
-            if fields := _log_user(user):
-                log_kwargs["user"] = fields
-
-            logger.info(
-                "api request received: %s %s",
-                request.method,
-                _route(request),
-                **log_kwargs,
-            )
-            return super().initial(request, *args, **kwargs)
+                super().initial(request, *args, **kwargs)
+                accepted = True
+            finally:
+                body = None
+                if accepted:
+                    try:
+                        body = request.data or None
+                    except APIException as exc:
+                        parse_error = exc
+                log_kwargs["http"]["request"]["body"] = body
+                if fields := _log_user(_resolved_user(request)):
+                    log_kwargs["user"] = fields
+                # A logging failure must never replace the answer, least of all
+                # an exception DRF is about to turn into a 401 or a 406.
+                try:
+                    logger.info(
+                        "api request received: %s %s",
+                        request.method,
+                        _route(request),
+                        **log_kwargs,
+                    )
+                except Exception:  # noqa: BLE001, S110 - logging never alters request handling
+                    pass
+            if parse_error is not None:
+                raise parse_error
 
         def dispatch(self, request, *args, **kwargs):
             if request.method == "OPTIONS":
@@ -252,10 +284,11 @@ def api_logging(view_cls):
             if exception_type:
                 log_payload["error"] = {"type": exception_type}
 
-            # Use the DRF request (self.request), whose `.user` is set by
-            # authentication during dispatch — the raw Django `request.user` is not
-            # updated for token/JWT auth.
-            user = getattr(getattr(self, "request", None), "user", None)
+            # The DRF request (self.request) carries the user authentication
+            # resolved during dispatch; the raw Django `request.user` is not
+            # updated for token/JWT auth. Read without authenticating: a request
+            # refused before authentication ran must keep that answer.
+            user = _resolved_user(getattr(self, "request", None))
             if fields := _log_user(user):
                 log_payload["user"] = fields
 
