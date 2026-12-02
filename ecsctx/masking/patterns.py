@@ -701,6 +701,26 @@ _UUID = re.compile(
 # How far before a run a UUID holding its first digit can start, and how far
 # past its end a UUID's closing boundary is read.
 _UUID_LENGTH = 36
+# A W3C traceparent, any version, with a hex letter in its trace id, as for a
+# UUID (#162406).
+_TRACEPARENT = re.compile(
+    r"(?<![0-9A-Za-z])[0-9A-Fa-f]{2}-(?=[0-9]{0,31}[A-Fa-f])"
+    r"[0-9A-Fa-f]{32}-[0-9A-Fa-f]{16}-[0-9A-Fa-f]{2}"
+    r"(?![0-9A-Za-z])"
+)
+_TRACEPARENT_LENGTH = 55
+# Ids the card rule leaves as written, each with its length.
+_IDS = ((_UUID, _UUID_LENGTH), (_TRACEPARENT, _TRACEPARENT_LENGTH))
+
+
+def _ids_in(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """The spans of the ids (``_IDS``) overlapping ``text[start:end]``, in order."""
+    return sorted(
+        found.span()
+        for pattern, length in _IDS
+        for found in pattern.finditer(text, max(0, start - length + 1), end + length)
+        if found.start() < end and found.end() > start
+    )
 
 
 def _truncated(text: str, start: int, end: int) -> str:
@@ -736,19 +756,15 @@ def _mask_card_run(match: re.Match) -> str:
     make it a fixed point -- they break the digit run, and a later pass leaves
     a truncation's first six and last four alone.
 
-    The digits of a canonical UUID are left as written, and the rest of the
-    run is read without them: a card number beside a UUID is still truncated,
-    and never reads on into it."""
+    The digits of a canonical UUID or a W3C traceparent are left as written,
+    and the rest of the run is read without them: a card number beside one is
+    still truncated, and never reads on into it."""
     text, start, end = match.string, match.start(), match.end()
-    uuids = [
-        found.span()
-        for found in _UUID.finditer(text, max(0, start - _UUID_LENGTH + 1), end + _UUID_LENGTH)
-        if found.start() < end and found.end() > start
-    ]
-    if not uuids:
+    ids = _ids_in(text, start, end)
+    if not ids:
         return _truncated(text, start, end)
     parts, copied = [], start
-    for first, last in uuids:
+    for first, last in ids:
         parts.append(_truncated_outside(text, copied, max(copied, first)))
         parts.append(text[max(copied, first) : min(last, end)])
         copied = min(last, end)
@@ -856,10 +872,12 @@ def holds_pan_run(text: str, *, phone: bool = False) -> bool:
     Anywhere else "+" changes nothing: in an email address it is
     plus-addressing.
 
-    A value that is a canonical UUID holds none: its hyphens join digits as a
-    card number's separators do, but it is an id (see ``_UUID``).
+    A value that is a canonical UUID or a W3C traceparent holds none: its
+    hyphens join digits as a card number's separators do, but it is an id
+    (see ``_UUID``, ``_TRACEPARENT``).
     """
-    if _UUID.fullmatch(text.strip()):
+    stripped = text.strip()
+    if _UUID.fullmatch(stripped) or _TRACEPARENT.fullmatch(stripped):
         return False
     for run in _DIGIT_RUN.findall(text):
         digits = sum(character.isdigit() for character in run)
