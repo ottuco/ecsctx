@@ -242,9 +242,11 @@ class VaultKeysetProvider:
         if not self._lock.acquire(blocking=False):
             return
         try:
-            if time.monotonic() < self._next_try:
-                return
+            # The refresher first: one that has finished has already written
+            # its _next_try, so reading _next_try after it sees that value.
             if self._refresher is not None and self._refresher.is_alive():
+                return
+            if time.monotonic() < self._next_try:
                 return
             refresher = threading.Thread(
                 target=self._refresh_in_background,
