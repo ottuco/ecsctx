@@ -2,8 +2,10 @@
 
 Authenticates to HashiCorp Vault using AppRole and fetches PII keysets
 from KV v2 secrets. Caches keysets in memory and refreshes on a timer.
-Falls back to last-good keysets if Vault is temporarily unavailable
-after initial startup.
+Once keysets are cached, a refresh runs on a background thread and every
+caller keeps the cached keysets meanwhile, so no caller -- a log record
+being masked included -- waits for Vault. Falls back to last-good keysets
+if Vault is temporarily unavailable after initial startup.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import NamedTuple
 
 from ecsctx.pii.keyset import Keyset, parse_keyset
 
@@ -23,6 +26,22 @@ logger = logging.getLogger(__name__)
 
 # Plain http is accepted only for a Vault on this machine (local development).
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+# How long after a failed refresh the next one is tried. Independent of
+# refresh_seconds, so PII_REFRESH_SECONDS=0 cannot turn a Vault outage into a
+# refresh (and a warning) on every masked value.
+FAILURE_BACKOFF_SECONDS = 30.0
+
+
+class _Keysets(NamedTuple):
+    """Both keysets from one refresh, swapped in as one object.
+
+    A refresh that fetched the token keyset and then failed on the reveal
+    keyset commits nothing, so the two never come from different refreshes.
+    """
+
+    token: Keyset
+    reveal: Keyset | None
 
 
 def _check_vault_addr(vault_addr: str) -> None:
@@ -102,11 +121,16 @@ class VaultKeysetProvider:
         self._vault_token: str | None = None
         self._vault_token_expiry: float = 0.0
 
-        # Cached keysets
-        self._token_keyset: Keyset | None = None
-        self._reveal_keyset: Keyset | None = None
-        self._last_refresh: float = 0.0
+        # Cached keysets, read without the lock: one attribute, swapped whole.
+        self._keysets: _Keysets | None = None
+        # time.monotonic() before which no refresh is tried: refresh_seconds
+        # after a success, FAILURE_BACKOFF_SECONDS after a failure.
+        self._next_try: float = 0.0
+        self._refresher: threading.Thread | None = None
 
+        # Held across Vault I/O only for the first load, when no keyset exists
+        # and every caller must wait anyway. Never held while logging: a log
+        # record is masked, masking tokenizes, and tokenizing comes back here.
         self._lock = threading.Lock()
 
     @property
@@ -175,64 +199,84 @@ class VaultKeysetProvider:
             or time.monotonic() >= self._vault_token_expiry
         )
 
+    def _fetch_keysets(self) -> _Keysets:
+        """Authenticate if needed and fetch both keysets. Mutates no cache."""
+        if self._is_token_expired():
+            self._authenticate()
+        token = self._fetch_keyset(self._token_keyset_mount_path)
+        reveal = None
+        if self._access_mode == "full" and self._reveal_keyset_mount_path:
+            reveal = self._fetch_keyset(self._reveal_keyset_mount_path)
+        return _Keysets(token, reveal)
+
     def refresh_if_needed(self) -> None:
         """Re-authenticate and re-fetch keysets if stale.
 
-        After initial startup, failures are logged and last-good keysets
-        are kept. At startup (no keysets loaded yet), failures propagate.
+        At startup (no keysets loaded yet) the caller waits for the fetch,
+        and a failure propagates. After that, a stale caller starts one
+        background refresh and returns at once with the cached keysets;
+        a failed refresh is logged and the last-good keysets are kept.
         """
-        now = time.monotonic()
-        if (
-            now - self._last_refresh < self._refresh_seconds
-            and self._token_keyset is not None
-        ):
+        if time.monotonic() < self._next_try:
             return
+        if self._keysets is None:
+            self._load_first_keysets()
+        else:
+            self._start_background_refresh()
 
+    def _load_first_keysets(self) -> None:
+        # Nothing is cached, so there is nothing to give a caller but the
+        # fetch's result: callers queue on the lock, and nothing in the fetch
+        # logs while it is held.
         with self._lock:
-            # Double-check after acquiring lock
-            if (
-                now - self._last_refresh < self._refresh_seconds
-                and self._token_keyset is not None
-            ):
+            if self._keysets is not None:
                 return
+            self._keysets = self._fetch_keysets()
+            self._next_try = time.monotonic() + self._refresh_seconds
 
-            has_keysets = self._token_keyset is not None
+    def _start_background_refresh(self) -> None:
+        # Never blocks: a caller that finds the lock taken, or a refresh
+        # already running, keeps the cached keysets. is_alive() rather than a
+        # flag: in a forked child the parent's refresher reads as not alive,
+        # so the child starts its own instead of waiting for one that is gone.
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            if time.monotonic() < self._next_try:
+                return
+            if self._refresher is not None and self._refresher.is_alive():
+                return
+            self._refresher = threading.Thread(
+                target=self._refresh_in_background,
+                name="ecsctx-vault-keyset-refresh",
+                daemon=True,
+            )
+            self._refresher.start()
+        finally:
+            self._lock.release()
 
-            try:
-                if self._is_token_expired():
-                    self._authenticate()
-
-                self._token_keyset = self._fetch_keyset(
-                    self._token_keyset_mount_path
-                )
-
-                if (
-                    self._access_mode == "full"
-                    and self._reveal_keyset_mount_path
-                ):
-                    self._reveal_keyset = self._fetch_keyset(
-                        self._reveal_keyset_mount_path
-                    )
-
-                self._last_refresh = time.monotonic()
-
-            except Exception:
-                if has_keysets:
-                    # After startup: keep last-good keysets
-                    logger.warning(
-                        "Vault keyset refresh failed, using cached keysets",
-                        exc_info=True,
-                    )
-                    self._last_refresh = time.monotonic()
-                else:
-                    # At startup: propagate the error
-                    raise
+    def _refresh_in_background(self) -> None:
+        try:
+            keysets = self._fetch_keysets()
+        except Exception as err:
+            # Set before the log call: masking the warning tokenizes, which
+            # comes back to refresh_if_needed and must find the next try
+            # already scheduled, not start another refresh.
+            self._next_try = time.monotonic() + FAILURE_BACKOFF_SECONDS
+            logger.warning(
+                "Vault keyset refresh failed, using cached keysets",
+                exc_info=err,
+            )
+            return
+        self._keysets = keysets
+        self._next_try = time.monotonic() + self._refresh_seconds
 
     def get_token_keyset(self) -> Keyset:
         self.refresh_if_needed()
-        if self._token_keyset is None:
+        keysets = self._keysets
+        if keysets is None:
             raise RuntimeError("Token keyset not loaded from Vault.")
-        return self._token_keyset
+        return keysets.token
 
     def get_reveal_keyset(self) -> Keyset:
         if self._access_mode == "tokenize":
@@ -243,6 +287,7 @@ class VaultKeysetProvider:
                 "Set PII_ACCESS=full to enable reveal operations."
             )
         self.refresh_if_needed()
-        if self._reveal_keyset is None:
+        keysets = self._keysets
+        if keysets is None or keysets.reveal is None:
             raise RuntimeError("Reveal keyset not loaded from Vault.")
-        return self._reveal_keyset
+        return keysets.reveal

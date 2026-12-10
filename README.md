@@ -1722,6 +1722,8 @@ PII_VAULT_TIMEOUT=10                                 # HTTP timeout for Vault ca
 
 `PII_ACCESS=tokenize` enforces least privilege: only the token keyset is loaded, and `protect()`/`reveal()` raise `PIIAccessDeniedError`.
 
+The Vault provider fetches the keysets on first use; that first fetch is the only one a caller waits for, and a failure there raises. After that, a stale keyset is refreshed on a background thread while every caller, a log record being masked included, keeps the cached keysets. A failed refresh keeps the last-good keysets, logs one warning, and is tried again 30 seconds later, whatever `PII_REFRESH_SECONDS` is.
+
 ### How It Works
 
 1. Each masked container (`payload`, `args`, `kwargs`, request/response bodies) is normalized via a JSON round-trip (`default=str` handles UUIDs, Decimals, model instances)
