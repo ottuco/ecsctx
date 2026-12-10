@@ -36,6 +36,14 @@ class KeysetProvider(ABC):
         """
         ...
 
+    def token_keyset_if_ready(self) -> Keyset | None:
+        """The non-blocking variant of ``get_token_keyset`` the logging path uses.
+
+        Return None when no keyset is loaded yet, rather than wait on another
+        thread's I/O. The default suits a provider that reads locally.
+        """
+        return self.get_token_keyset()
+
     @abstractmethod
     def get_reveal_keyset(self) -> Keyset:
         """Return the current reveal keyset, refreshing if stale.

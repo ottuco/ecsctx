@@ -42,6 +42,10 @@ class PIIAccessDeniedError(RuntimeError):
     """Raised when an operation is blocked by access mode restrictions."""
 
 
+class PIIKeysetNotReadyError(RuntimeError):
+    """Raised by ``tokenize(wait=False)`` while the provider has no keyset loaded yet."""
+
+
 def configure_pii(
     *,
     token_keyset_path: str | None = None,
@@ -163,14 +167,23 @@ def is_configured() -> bool:
     return _provider is not None
 
 
-def tokenize(value: str, field_type: str = "generic") -> str:
+def tokenize(value: str, field_type: str = "generic", *, wait: bool = True) -> str:
     """Produce a deterministic HMAC token for fraud correlation.
 
     Same input + same key + same env = same token.
+
+    With ``wait=False`` the call never waits for a keyset to load: it raises
+    ``PIIKeysetNotReadyError`` while the provider has none. The logging path
+    uses it, so a log record is never held up by Vault.
     """
     provider = _ensure_configured()
     normalized = normalize_value(value, field_type)
-    keyset = provider.get_token_keyset()
+    if wait:
+        keyset = provider.get_token_keyset()
+    else:
+        keyset = provider.token_keyset_if_ready()
+        if keyset is None:
+            raise PIIKeysetNotReadyError("The token keyset is not loaded yet.")
     return hmac_tokenize(
         normalized,
         keyset.primary_key.key,
@@ -237,4 +250,5 @@ __all__ = [
     "reveal",
     "PIINotConfiguredError",
     "PIIAccessDeniedError",
+    "PIIKeysetNotReadyError",
 ]

@@ -14,7 +14,9 @@ import structlog
 
 import ecsctx.pii as pii
 from ecsctx.contrib.django import get_logging_config, setup_logging
-from ecsctx.pii import PIIAccessDeniedError
+from ecsctx.masking.tokens import safe_tokenize
+from ecsctx.pii import PIIAccessDeniedError, PIIKeysetNotReadyError
+from ecsctx.pii.keyset import FileKeysetProvider
 from ecsctx.pii.vault import FAILURE_BACKOFF_SECONDS, VaultKeysetProvider
 from tests.conftest import make_keyset_json
 
@@ -290,6 +292,8 @@ class TestVaultAddr:
 
 SECRET = "s3cr3tvalue123"
 REFRESH_FAILED = "Vault keyset refresh failed"
+LOAD_FAILED = "Vault keyset load failed"
+LABEL = "[PII_REDACTED]"  # what safe_tokenize returns when it has no keyset
 
 
 class FakeVault:
@@ -517,3 +521,126 @@ class TestVaultRefreshNeverBlocks:
         with patch("urllib.request.urlopen", vault):
             _refresh_now(provider)
         assert provider.get_token_keyset().primary_kid == "tk2"
+
+
+# --- #163351: the first load never blocks logging either ---
+
+
+def _fresh_provider(tmp_path):
+    """A provider with no keyset loaded yet (a pod that just booted), installed as the PII provider."""
+    provider = _make_vault_provider(tmp_path, access_mode="tokenize")
+    pii._provider = provider  # the autouse _reset_pii_module fixture clears it
+    return provider
+
+
+class TestVaultFirstLoadNeverBlocksLogging:
+    def test_a_vault_that_hangs_at_boot_does_not_hold_up_a_log_record(self, tmp_path, capsys, pipeline):
+        pipeline()
+        fetching = threading.Event()
+        release = threading.Event()
+
+        def hang(name):
+            fetching.set()
+            release.wait(JOIN_TIMEOUT * 3)
+
+        vault = FakeVault()
+        vault.on_fetch = hang
+        provider = _fresh_provider(tmp_path)
+
+        def log_credential():
+            logging.getLogger("app").warning("login failed token=%s", SECRET)
+
+        with patch("urllib.request.urlopen", vault):
+            try:
+                first_returned = _call_within(log_credential)
+                assert fetching.wait(JOIN_TIMEOUT), "the first load never reached Vault"
+                second_returned = _call_within(log_credential)  # the load is still in flight
+                during = _stderr(capsys)
+                assert vault.fetches_after_startup == 1  # one load in flight, not one per record
+            finally:
+                release.set()  # a failing run leaks no thread
+                _join_refresher(provider)
+
+            assert first_returned and second_returned, "a log record waited for the first Vault load"
+            assert SECRET not in during
+            assert "ptok:v1:" not in during  # the label, until a keyset exists
+
+            logging.getLogger("app").warning("login failed token=%s", SECRET)
+
+        after = _stderr(capsys)
+        assert SECRET not in after
+        assert "ptok:v1:" in after
+
+    def test_a_vault_that_is_down_at_boot_is_tried_once_per_backoff(self, tmp_path, capsys, pipeline):
+        pipeline()
+        vault = FakeVault()
+        vault.on_fetch = _sealed
+        provider = _fresh_provider(tmp_path)
+
+        with patch("urllib.request.urlopen", vault):
+            before = time.monotonic()
+            for _ in range(50):
+                assert safe_tokenize(SECRET, "secret") == LABEL
+                _join_refresher(provider)
+
+        assert vault.fetches_after_startup == 1
+        err = _stderr(capsys)
+        assert err.count(LOAD_FAILED) == 1
+        assert REFRESH_FAILED not in err  # nothing was cached to "use"
+        assert SECRET not in err
+        assert provider._next_try >= before + FAILURE_BACKOFF_SECONDS
+
+    def test_the_load_is_retried_after_the_backoff_and_masking_recovers(self, tmp_path, capsys, pipeline):
+        pipeline()
+        vault = FakeVault()
+        vault.on_fetch = _sealed
+        provider = _fresh_provider(tmp_path)
+
+        with patch("urllib.request.urlopen", vault):
+            assert safe_tokenize(SECRET, "secret") == LABEL
+            _join_refresher(provider)
+
+            vault.on_fetch = None  # Vault is back
+            _make_stale(provider)  # the backoff has run out
+            assert safe_tokenize(SECRET, "secret") == LABEL  # this call starts the load, it does not wait for it
+            _join_refresher(provider)
+
+            assert safe_tokenize(SECRET, "secret").startswith("ptok:v1:")
+        assert SECRET not in _stderr(capsys)
+
+    def test_direct_callers_still_wait_for_the_first_load_and_see_its_error(self, tmp_path, capsys, pipeline):
+        """The backoff is for the logging path: pii.tokenize() and the keyset getters
+        have no label to fall back on, so they try Vault themselves."""
+        pipeline()
+        vault = FakeVault()
+        vault.on_fetch = _sealed
+        provider = _fresh_provider(tmp_path)
+
+        with patch("urllib.request.urlopen", vault):
+            assert safe_tokenize(SECRET, "secret") == LABEL  # starts the background load, which fails
+            _join_refresher(provider)
+            assert provider._next_try > time.monotonic()  # inside the backoff
+
+            with pytest.raises(urllib.error.URLError):
+                pii.tokenize(SECRET, "secret")
+            with pytest.raises(urllib.error.URLError):
+                provider.get_token_keyset()
+
+            vault.on_fetch = None  # Vault is back, still inside the backoff
+            assert pii.tokenize(SECRET, "secret").startswith("ptok:v1:")
+
+    def test_tokenize_without_waiting_raises_until_a_keyset_loads(self, tmp_path):
+        vault = FakeVault()
+        provider = _fresh_provider(tmp_path)
+
+        with patch("urllib.request.urlopen", vault):
+            with pytest.raises(PIIKeysetNotReadyError):
+                pii.tokenize(SECRET, "secret", wait=False)
+            _join_refresher(provider)
+            assert pii.tokenize(SECRET, "secret", wait=False).startswith("ptok:v1:")
+
+    def test_the_file_provider_tokenizes_without_waiting(self, token_keyset_path):
+        pii._provider = FileKeysetProvider(
+            token_keyset_path=str(token_keyset_path), reveal_keyset_path=None, env="test"
+        )
+        assert pii.tokenize("user@example.com", "email", wait=False).startswith("ptok:v1:")

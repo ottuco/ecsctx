@@ -72,7 +72,8 @@ def safe_tokenize(value: str, field_type: str = "generic") -> str:
     # normalize_value() — a general case for every field type, not just this
     # call site. See ecsctx.pii.normalize.strip_wrapping_quotes.
     try:
-        token = _pii_tokenize(value, field_type)
+        # A log record never waits for a keyset: until one loads it gets the label.
+        token = _pii_tokenize(value, field_type, wait=False)
     except Exception:
         return _REDACTED
     return token

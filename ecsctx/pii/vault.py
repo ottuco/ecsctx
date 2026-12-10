@@ -1,9 +1,12 @@
 """Vault AppRole keyset provider.
 
 Authenticates to HashiCorp Vault using AppRole and fetches PII keysets
-from KV v2 secrets. Caches keysets in memory; once they are cached, every
-refresh runs on a background thread, so no caller -- a log record being
-masked included -- waits for Vault, and a failed refresh keeps the cache.
+from KV v2 secrets. Caches keysets in memory. Once they are cached, every
+refresh runs on a background thread, so no caller waits for Vault, and a
+failed refresh keeps the cache. The logging path (``token_keyset_if_ready``)
+never waits at all, not even for the first load: it runs in the background
+and is retried until it succeeds. Direct callers (``get_token_keyset``,
+``get_reveal_keyset``) wait for the first load and see its error.
 """
 
 from __future__ import annotations
@@ -128,9 +131,10 @@ class VaultKeysetProvider:
         self._next_try: float = 0.0
         self._refresher: threading.Thread | None = None
 
-        # Held across Vault I/O only for the first load, when no keyset exists
-        # and every caller must wait anyway. Never held while logging: a log
-        # record is masked, masking tokenizes, and tokenizing comes back here.
+        # Held across Vault I/O only for a blocking first load (a direct
+        # caller, when no keyset exists and it must wait anyway). Never held
+        # while logging: a log record is masked, masking tokenizes, and
+        # tokenizing comes back here.
         self._lock = threading.Lock()
 
     @property
@@ -213,21 +217,34 @@ class VaultKeysetProvider:
         """Re-authenticate and re-fetch keysets if stale.
 
         At startup (no keysets loaded yet) the caller waits for the fetch,
-        and a failure propagates. After that, a stale caller starts one
-        background refresh and returns at once with the cached keysets;
-        a failed refresh is logged and the last-good keysets are kept.
+        and a failure propagates; FAILURE_BACKOFF_SECONDS does not apply, as
+        this caller has no cache to fall back on. After that, a stale caller
+        starts one background refresh and returns at once with the cached
+        keysets; a failed refresh is logged and the last-good keysets are kept.
         """
-        if time.monotonic() < self._next_try:
-            return
         if self._keysets is None:
             self._load_first_keysets()
-        else:
+        elif time.monotonic() >= self._next_try:
             self._start_background_refresh()
+
+    def token_keyset_if_ready(self) -> Keyset | None:
+        """Return the cached token keyset, or None until the first load succeeds.
+
+        Never waits for Vault and never raises for a Vault reason: a stale or
+        missing keyset starts a background load, and the caller (a log record
+        being masked) writes a label until it lands.
+        """
+        keysets = self._keysets
+        if time.monotonic() >= self._next_try:
+            self._start_background_refresh()
+        return keysets.token if keysets is not None else None
 
     def _load_first_keysets(self) -> None:
         # Nothing is cached, so there is nothing to give a caller but the
         # fetch's result: callers queue on the lock, and nothing in the fetch
-        # logs while it is held.
+        # logs while it is held. A background first load may be in flight too
+        # (it does not take the lock while it fetches): both fetch, and the
+        # atomic swap of _keysets keeps the cache consistent.
         with self._lock:
             if self._keysets is not None:
                 return
@@ -273,10 +290,16 @@ class VaultKeysetProvider:
             # comes back here; while this thread is alive, the is_alive()
             # check in _start_background_refresh is what turns that away.)
             self._next_try = time.monotonic() + FAILURE_BACKOFF_SECONDS
-            logger.warning(
-                "Vault keyset refresh failed, using cached keysets",
-                exc_info=err,
-            )
+            if self._keysets is None:
+                logger.warning(
+                    "Vault keyset load failed; masking writes labels until it loads",
+                    exc_info=err,
+                )
+            else:
+                logger.warning(
+                    "Vault keyset refresh failed, using cached keysets",
+                    exc_info=err,
+                )
             return
         self._keysets = keysets
         self._next_try = time.monotonic() + self._refresh_seconds

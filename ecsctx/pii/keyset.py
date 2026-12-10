@@ -132,6 +132,10 @@ class FileKeysetProvider:
             )
         return self._token_keyset
 
+    def token_keyset_if_ready(self) -> Keyset | None:
+        # A local file read: it cannot hang on the network, so it may block.
+        return self.get_token_keyset()
+
     def get_reveal_keyset(self) -> Keyset:
         if self.reveal_keyset_path is None:
             from ecsctx.pii import PIIAccessDeniedError  # noqa: PLC0415 - Delayed import to prevent circular dependency with ecsctx.pii.__init__
