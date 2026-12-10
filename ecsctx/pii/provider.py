@@ -26,7 +26,14 @@ class KeysetProvider(ABC):
 
     @abstractmethod
     def get_token_keyset(self) -> Keyset:
-        """Return the current token keyset, refreshing if stale."""
+        """Return the current token keyset, refreshing if stale.
+
+        Called while a log record is being masked: an implementation must
+        never hold a lock while it logs (the log call masks, and masking
+        comes back here), and once it has a keyset it should not make the
+        caller wait on another thread's I/O. A stale keyset may be returned
+        while a refresh runs elsewhere (the Vault provider does).
+        """
         ...
 
     @abstractmethod

@@ -50,6 +50,18 @@ def _make_vault_provider(
     )
 
 
+def _make_stale(provider):
+    """Make the cached keysets due a refresh on the next call."""
+    provider._next_try = float("-inf")
+
+
+def _join_refresher(provider):
+    """Wait for the background refresh, if one started."""
+    if provider._refresher is not None:
+        provider._refresher.join(JOIN_TIMEOUT)
+        assert not provider._refresher.is_alive(), "the background refresh never finished"
+
+
 def _refresh_now(provider):
     """Make the cached keysets stale, start the refresh and wait for it.
 
@@ -57,12 +69,16 @@ def _refresh_now(provider):
     refresh runs on a background thread and the caller keeps the cache.
     Call it inside the urlopen patch, so the refresh finishes under it.
     """
-    provider._next_try = float("-inf")
+    _make_stale(provider)
     keyset = provider.get_token_keyset()
-    if provider._refresher is not None:
-        provider._refresher.join(JOIN_TIMEOUT)
-        assert not provider._refresher.is_alive(), "the background refresh never finished"
+    _join_refresher(provider)
     return keyset
+
+
+def _json_response(payload):
+    response = MagicMock()
+    response.read.return_value = json.dumps(payload).encode()
+    return response
 
 
 def _mock_urlopen(responses):
@@ -76,9 +92,7 @@ def _mock_urlopen(responses):
         nonlocal call_count
         idx = min(call_count, len(responses) - 1)
         call_count += 1
-        resp = MagicMock()
-        resp.read.return_value = json.dumps(responses[idx]).encode()
-        return resp
+        return _json_response(responses[idx])
 
     return urlopen
 
@@ -259,8 +273,6 @@ class TestVaultAddr:
         urlopen.assert_not_called()
 
     def test_env_configuration_refuses_http(self, tmp_path, monkeypatch):
-        import ecsctx.pii as pii
-
         monkeypatch.setattr(pii, "_provider", None)
         monkeypatch.setattr(pii, "_auto_configure_attempted", False)
         monkeypatch.setenv("PII_PROVIDER", "vault")
@@ -280,12 +292,6 @@ SECRET = "s3cr3tvalue123"
 REFRESH_FAILED = "Vault keyset refresh failed"
 
 
-def _json_response(payload):
-    response = MagicMock()
-    response.read.return_value = json.dumps(payload).encode()
-    return response
-
-
 class FakeVault:
     """A urlopen stand-in answering by path: AppRole login, or a keyset by its name.
 
@@ -296,8 +302,7 @@ class FakeVault:
     def __init__(self):
         self.kids = {"token-keyset": "tk1", "reveal-keyset": "rk1"}
         self.on_fetch: Callable[[str], object] | None = None
-        self.fetches_after_startup = 0
-        self._lock = threading.Lock()
+        self.fetches_after_startup = 0  # one refresher at a time: no lock needed
 
     def __call__(self, request, timeout=None, context=None):
         url = request.full_url
@@ -305,11 +310,19 @@ class FakeVault:
             return _json_response({"auth": {"client_token": "s.test", "lease_duration": 3600}})
         name = url.rsplit("/", 1)[1]
         if self.on_fetch is not None:
-            with self._lock:
-                self.fetches_after_startup += 1
+            self.fetches_after_startup += 1
             self.on_fetch(name)
         keyset = make_keyset_json(primary_kid=self.kids[name])
         return _json_response({"data": {"data": {"keyset": keyset}}})
+
+
+def _sealed(name):
+    raise urllib.error.URLError(f"vault sealed token={SECRET}")
+
+
+def _reveal_fails(name):
+    if name == "reveal-keyset":
+        raise urllib.error.URLError("vault sealed")
 
 
 @pytest.fixture
@@ -367,18 +380,14 @@ class TestVaultRefreshNeverBlocks:
         record tokenizes, which asks this same provider for a keyset (#163351)."""
         pipeline()
 
-        def sealed(name):
-            raise urllib.error.URLError(f"vault sealed token={SECRET}")
-
         vault = FakeVault()
         provider = _started_provider(tmp_path, vault)
-        vault.on_fetch = sealed
+        vault.on_fetch = _sealed
 
         with patch("urllib.request.urlopen", vault):
-            provider._next_try = float("-inf")
+            _make_stale(provider)
             assert _call_within(provider.get_token_keyset), "the stale caller waited"
-            provider._refresher.join(JOIN_TIMEOUT)
-            assert not provider._refresher.is_alive(), "the refresh deadlocked logging its failure"
+            _join_refresher(provider)
 
         assert provider.get_token_keyset().primary_kid == "tk1"  # last-good keyset
         err = _stderr(capsys)
@@ -411,14 +420,14 @@ class TestVaultRefreshNeverBlocks:
             logging.getLogger("app").warning("login failed token=%s", SECRET)
 
         with patch("urllib.request.urlopen", vault):
-            provider._next_try = float("-inf")
+            _make_stale(provider)
             try:
                 starter_returned = _call_within(provider.get_token_keyset)
                 assert fetching.wait(JOIN_TIMEOUT), "the refresh never reached Vault"
                 other_returned = _call_within(tokenize if how == "tokenize" else log_credential)
             finally:
                 release.set()  # let the refresh finish, so a failing run leaks no thread
-                provider._refresher.join(JOIN_TIMEOUT)
+                _join_refresher(provider)
 
         assert starter_returned, "the caller that started the refresh waited for Vault"
         assert other_returned, "another thread waited for the refresh's Vault call"
@@ -434,19 +443,15 @@ class TestVaultRefreshNeverBlocks:
         must not start refresh after refresh. The next try waits out the backoff."""
         pipeline()
 
-        def sealed(name):
-            raise urllib.error.URLError("vault sealed")
-
         vault = FakeVault()
         provider = _started_provider(tmp_path, vault, refresh_seconds=0.0)
-        vault.on_fetch = sealed
+        vault.on_fetch = _sealed
 
         with patch("urllib.request.urlopen", vault):
             before = time.monotonic()
             for _ in range(50):
                 pii.tokenize(SECRET, "secret")
-                if provider._refresher is not None:
-                    provider._refresher.join(JOIN_TIMEOUT)
+                _join_refresher(provider)
 
         assert vault.fetches_after_startup == 1
         assert _stderr(capsys).count(REFRESH_FAILED) == 1
@@ -459,11 +464,7 @@ class TestVaultRefreshNeverBlocks:
         provider = _started_provider(tmp_path, vault, access_mode="full")
         vault.kids = {"token-keyset": "tk2", "reveal-keyset": "rk2"}
 
-        def reveal_fails(name):
-            if name == "reveal-keyset":
-                raise urllib.error.URLError("vault sealed")
-
-        vault.on_fetch = reveal_fails
+        vault.on_fetch = _reveal_fails
         with patch("urllib.request.urlopen", vault):
             _refresh_now(provider)
 
@@ -475,11 +476,7 @@ class TestVaultRefreshNeverBlocks:
         loaded, and the next call loads both."""
         vault = FakeVault()
 
-        def reveal_fails(name):
-            if name == "reveal-keyset":
-                raise urllib.error.URLError("vault sealed")
-
-        vault.on_fetch = reveal_fails
+        vault.on_fetch = _reveal_fails
         provider = _make_vault_provider(tmp_path, access_mode="full")
         with patch("urllib.request.urlopen", vault):
             with pytest.raises(urllib.error.URLError):
@@ -496,10 +493,10 @@ class TestVaultRefreshNeverBlocks:
         vault.on_fetch = lambda name: release.wait(JOIN_TIMEOUT)  # held until the caller returns
 
         with patch("urllib.request.urlopen", vault):
-            provider._next_try = float("-inf")
+            _make_stale(provider)
             stale = provider.get_token_keyset()
             release.set()
-            provider._refresher.join(JOIN_TIMEOUT)
+            _join_refresher(provider)
 
         assert stale.primary_kid == "tk1"  # the stale caller got the cache at once
         assert provider.get_token_keyset().primary_kid == "tk2"
@@ -510,7 +507,7 @@ class TestVaultRefreshNeverBlocks:
         down: a caller with cached keysets still gets them, and a later call retries."""
         vault = FakeVault()
         provider = _started_provider(tmp_path, vault)
-        provider._next_try = float("-inf")
+        _make_stale(provider)
 
         with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
             assert provider.get_token_keyset().primary_kid == "tk1"

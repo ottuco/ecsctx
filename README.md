@@ -1722,7 +1722,7 @@ PII_VAULT_TIMEOUT=10                                 # HTTP timeout for Vault ca
 
 `PII_ACCESS=tokenize` enforces least privilege: only the token keyset is loaded, and `protect()`/`reveal()` raise `PIIAccessDeniedError`.
 
-The Vault provider fetches the keysets on first use; that first fetch is the only one a caller waits for, and a failure there raises. After that, a stale keyset is refreshed on a background thread while every caller, a log record being masked included, keeps the cached keysets. A failed refresh keeps the last-good keysets, logs one warning, and is tried again after `ecsctx.pii.vault.FAILURE_BACKOFF_SECONDS` (30 s), whatever `PII_REFRESH_SECONDS` is. `PII_REFRESH_SECONDS=0` means refresh continuously: a new background fetch whenever the last one has finished.
+The Vault provider fetches the keysets on first use; callers wait for Vault only until that first fetch succeeds, and a failure there raises (the next call tries again). After that, a stale keyset is refreshed on a background thread while every caller, a log record being masked included, keeps the cached keysets. A failed refresh keeps the last-good keysets, logs one warning, and is tried again after `ecsctx.pii.vault.FAILURE_BACKOFF_SECONDS` (30 s), whatever `PII_REFRESH_SECONDS` is. `PII_REFRESH_SECONDS=0` means refresh continuously: a new background fetch whenever the last one has finished.
 
 ### How It Works
 

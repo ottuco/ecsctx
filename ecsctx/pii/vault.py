@@ -1,11 +1,9 @@
 """Vault AppRole keyset provider.
 
 Authenticates to HashiCorp Vault using AppRole and fetches PII keysets
-from KV v2 secrets. Caches keysets in memory and refreshes on a timer.
-Once keysets are cached, a refresh runs on a background thread and every
-caller keeps the cached keysets meanwhile, so no caller -- a log record
-being masked included -- waits for Vault. Falls back to last-good keysets
-if Vault is temporarily unavailable after initial startup.
+from KV v2 secrets. Caches keysets in memory; once they are cached, every
+refresh runs on a background thread, so no caller -- a log record being
+masked included -- waits for Vault, and a failed refresh keeps the cache.
 """
 
 from __future__ import annotations
@@ -83,7 +81,9 @@ class VaultKeysetProvider:
             system default trust store.
         env: Environment name for HMAC/AAD context.
         access_mode: "tokenize" or "full".
-        refresh_seconds: How often to re-fetch keysets from Vault.
+        refresh_seconds: How often to re-fetch keysets from Vault; 0 means
+            continuously. A failed refresh is retried after
+            FAILURE_BACKOFF_SECONDS instead.
         timeout: HTTP request timeout in seconds for Vault calls.
     """
 
@@ -268,9 +268,10 @@ class VaultKeysetProvider:
         try:
             keysets = self._fetch_keysets()
         except Exception as err:
-            # Set before the log call: masking the warning tokenizes, which
-            # comes back to refresh_if_needed and must find the next try
-            # already scheduled, not start another refresh.
+            # Set before the log call, so the next try is already scheduled
+            # the moment this thread ends. (Masking the warning tokenizes and
+            # comes back here; while this thread is alive, the is_alive()
+            # check in _start_background_refresh is what turns that away.)
             self._next_try = time.monotonic() + FAILURE_BACKOFF_SECONDS
             logger.warning(
                 "Vault keyset refresh failed, using cached keysets",
