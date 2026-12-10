@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.17.6 (2026-12-10)
+
+### Fixes
+- fix(pii): a failed Vault keyset refresh never blocks a caller (#163351) (#99) (989560c)
+
+
 ## v0.17.5 (2026-12-02)
 
 ### Fixes
