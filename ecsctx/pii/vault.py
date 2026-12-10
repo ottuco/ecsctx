@@ -246,12 +246,19 @@ class VaultKeysetProvider:
                 return
             if self._refresher is not None and self._refresher.is_alive():
                 return
-            self._refresher = threading.Thread(
+            refresher = threading.Thread(
                 target=self._refresh_in_background,
                 name="ecsctx-vault-keyset-refresh",
                 daemon=True,
             )
-            self._refresher.start()
+            try:
+                refresher.start()
+            except RuntimeError:
+                # No thread to be had (the process is out of them, or the
+                # interpreter is shutting down): the cached keysets still
+                # serve, and a later call tries again.
+                return
+            self._refresher = refresher
         finally:
             self._lock.release()
 

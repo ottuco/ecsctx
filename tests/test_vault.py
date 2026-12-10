@@ -504,3 +504,19 @@ class TestVaultRefreshNeverBlocks:
         assert stale.primary_kid == "tk1"  # the stale caller got the cache at once
         assert provider.get_token_keyset().primary_kid == "tk2"
         assert provider.get_reveal_keyset().primary_kid == "rk2"
+
+    def test_no_thread_for_the_refresh_still_serves_the_cache(self, tmp_path):
+        """Thread.start() raises when the process is out of threads or shutting
+        down: a caller with cached keysets still gets them, and a later call retries."""
+        vault = FakeVault()
+        provider = _started_provider(tmp_path, vault)
+        provider._next_try = float("-inf")
+
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            assert provider.get_token_keyset().primary_kid == "tk1"
+        assert provider._refresher is None
+
+        vault.kids["token-keyset"] = "tk2"
+        with patch("urllib.request.urlopen", vault):
+            _refresh_now(provider)
+        assert provider.get_token_keyset().primary_kid == "tk2"
