@@ -290,7 +290,7 @@ class TestVaultAddr:
 
 # --- #163351: a Vault refresh never blocks a caller that has cached keysets ---
 
-SECRET = "s3cr3tvalue123"
+FAKE_TOKEN = "test-token-abc123"  # an obviously fake credential the tests log on purpose
 REFRESH_FAILED = "Vault keyset refresh failed"
 LOAD_FAILED = "Vault keyset load failed"
 LABEL = "[PII_REDACTED]"  # what safe_tokenize returns when it has no keyset
@@ -321,7 +321,7 @@ class FakeVault:
 
 
 def _sealed(name):
-    raise urllib.error.URLError(f"vault sealed token={SECRET}")
+    raise urllib.error.URLError(f"vault sealed token={FAKE_TOKEN}")
 
 
 def _reveal_fails(name):
@@ -396,7 +396,7 @@ class TestVaultRefreshNeverBlocks:
         assert provider.get_token_keyset().primary_kid == "tk1"  # last-good keyset
         err = _stderr(capsys)
         assert REFRESH_FAILED in err
-        assert SECRET not in err
+        assert FAKE_TOKEN not in err
 
     @pytest.mark.parametrize("how", ["tokenize", "log_record"])
     def test_no_caller_waits_for_a_slow_refresh(self, tmp_path, capsys, pipeline, how):
@@ -418,10 +418,10 @@ class TestVaultRefreshNeverBlocks:
         out = {}
 
         def tokenize():
-            out["token"] = pii.tokenize(SECRET, "secret")
+            out["token"] = pii.tokenize(FAKE_TOKEN, "secret")
 
         def log_credential():
-            logging.getLogger("app").warning("login failed token=%s", SECRET)
+            logging.getLogger("app").warning("login failed token=%s", FAKE_TOKEN)
 
         with patch("urllib.request.urlopen", vault):
             _make_stale(provider)
@@ -439,7 +439,7 @@ class TestVaultRefreshNeverBlocks:
             assert out["token"].startswith("ptok:v1:")
         else:
             err = _stderr(capsys)
-            assert SECRET not in err
+            assert FAKE_TOKEN not in err
             assert "ptok:v1:" in err  # tokenized with the cached keyset, not a label
 
     def test_zero_refresh_seconds_does_not_loop_on_a_failing_vault(self, tmp_path, capsys, pipeline):
@@ -454,7 +454,7 @@ class TestVaultRefreshNeverBlocks:
         with patch("urllib.request.urlopen", vault):
             before = time.monotonic()
             for _ in range(50):
-                pii.tokenize(SECRET, "secret")
+                pii.tokenize(FAKE_TOKEN, "secret")
                 _join_refresher(provider)
 
         assert vault.fetches_after_startup == 1
@@ -548,7 +548,7 @@ class TestVaultFirstLoadNeverBlocksLogging:
         provider = _fresh_provider(tmp_path)
 
         def log_credential():
-            logging.getLogger("app").warning("login failed token=%s", SECRET)
+            logging.getLogger("app").warning("login failed token=%s", FAKE_TOKEN)
 
         with patch("urllib.request.urlopen", vault):
             try:
@@ -562,13 +562,13 @@ class TestVaultFirstLoadNeverBlocksLogging:
                 _join_refresher(provider)
 
             assert first_returned and second_returned, "a log record waited for the first Vault load"
-            assert SECRET not in during
+            assert FAKE_TOKEN not in during
             assert "ptok:v1:" not in during  # the label, until a keyset exists
 
-            logging.getLogger("app").warning("login failed token=%s", SECRET)
+            logging.getLogger("app").warning("login failed token=%s", FAKE_TOKEN)
 
         after = _stderr(capsys)
-        assert SECRET not in after
+        assert FAKE_TOKEN not in after
         assert "ptok:v1:" in after
 
     def test_a_vault_that_is_down_at_boot_is_tried_once_per_backoff(self, tmp_path, capsys, pipeline):
@@ -580,14 +580,14 @@ class TestVaultFirstLoadNeverBlocksLogging:
         with patch("urllib.request.urlopen", vault):
             before = time.monotonic()
             for _ in range(50):
-                assert safe_tokenize(SECRET, "secret") == LABEL
+                assert safe_tokenize(FAKE_TOKEN, "secret") == LABEL
                 _join_refresher(provider)
 
         assert vault.fetches_after_startup == 1
         err = _stderr(capsys)
         assert err.count(LOAD_FAILED) == 1
         assert REFRESH_FAILED not in err  # nothing was cached to "use"
-        assert SECRET not in err
+        assert FAKE_TOKEN not in err
         assert provider._next_try >= before + FAILURE_BACKOFF_SECONDS
 
     def test_the_load_is_retried_after_the_backoff_and_masking_recovers(self, tmp_path, capsys, pipeline):
@@ -597,16 +597,16 @@ class TestVaultFirstLoadNeverBlocksLogging:
         provider = _fresh_provider(tmp_path)
 
         with patch("urllib.request.urlopen", vault):
-            assert safe_tokenize(SECRET, "secret") == LABEL
+            assert safe_tokenize(FAKE_TOKEN, "secret") == LABEL
             _join_refresher(provider)
 
             vault.on_fetch = None  # Vault is back
             _make_stale(provider)  # the backoff has run out
-            assert safe_tokenize(SECRET, "secret") == LABEL  # this call starts the load, it does not wait for it
+            assert safe_tokenize(FAKE_TOKEN, "secret") == LABEL  # this call starts the load, it does not wait for it
             _join_refresher(provider)
 
-            assert safe_tokenize(SECRET, "secret").startswith("ptok:v1:")
-        assert SECRET not in _stderr(capsys)
+            assert safe_tokenize(FAKE_TOKEN, "secret").startswith("ptok:v1:")
+        assert FAKE_TOKEN not in _stderr(capsys)
 
     def test_direct_callers_still_wait_for_the_first_load_and_see_its_error(self, tmp_path, capsys, pipeline):
         """The backoff is for the logging path: pii.tokenize() and the keyset getters
@@ -617,17 +617,17 @@ class TestVaultFirstLoadNeverBlocksLogging:
         provider = _fresh_provider(tmp_path)
 
         with patch("urllib.request.urlopen", vault):
-            assert safe_tokenize(SECRET, "secret") == LABEL  # starts the background load, which fails
+            assert safe_tokenize(FAKE_TOKEN, "secret") == LABEL  # starts the background load, which fails
             _join_refresher(provider)
             assert provider._next_try > time.monotonic()  # inside the backoff
 
             with pytest.raises(urllib.error.URLError):
-                pii.tokenize(SECRET, "secret")
+                pii.tokenize(FAKE_TOKEN, "secret")
             with pytest.raises(urllib.error.URLError):
                 provider.get_token_keyset()
 
             vault.on_fetch = None  # Vault is back, still inside the backoff
-            assert pii.tokenize(SECRET, "secret").startswith("ptok:v1:")
+            assert pii.tokenize(FAKE_TOKEN, "secret").startswith("ptok:v1:")
 
     def test_tokenize_without_waiting_raises_until_a_keyset_loads(self, tmp_path):
         vault = FakeVault()
@@ -635,9 +635,9 @@ class TestVaultFirstLoadNeverBlocksLogging:
 
         with patch("urllib.request.urlopen", vault):
             with pytest.raises(PIIKeysetNotReadyError):
-                pii.tokenize(SECRET, "secret", wait=False)
+                pii.tokenize(FAKE_TOKEN, "secret", wait=False)
             _join_refresher(provider)
-            assert pii.tokenize(SECRET, "secret", wait=False).startswith("ptok:v1:")
+            assert pii.tokenize(FAKE_TOKEN, "secret", wait=False).startswith("ptok:v1:")
 
     def test_the_file_provider_tokenizes_without_waiting(self, token_keyset_path):
         pii._provider = FileKeysetProvider(
