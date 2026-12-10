@@ -204,7 +204,7 @@ class TestMaskByFieldType:
         label."""
         configure_pii(token_keyset_path=token_keyset_path, env="test")
 
-        def boom(_value, _field_type):
+        def boom(_value, _field_type, **_kwargs):
             raise RuntimeError("keyset unavailable")
 
         monkeypatch.setattr("ecsctx.masking.tokens._pii_tokenize", boom)
