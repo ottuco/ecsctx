@@ -5,7 +5,8 @@ from KV v2 secrets. Caches keysets in memory. Once they are cached, every
 refresh runs on a background thread, so no caller waits for Vault, and a
 failed refresh keeps the cache. The logging path (``token_keyset_if_ready``)
 never waits at all, not even for the first load: it runs in the background
-and is retried until it succeeds. Direct callers (``get_token_keyset``,
+and is retried, at most once per FAILURE_BACKOFF_SECONDS, on the next
+masked value, until it succeeds. Direct callers (``get_token_keyset``,
 ``get_reveal_keyset``) wait for the first load and see its error.
 """
 
@@ -274,8 +275,9 @@ class VaultKeysetProvider:
                 refresher.start()
             except RuntimeError:
                 # No thread to be had (the process is out of them, or the
-                # interpreter is shutting down): the cached keysets still
-                # serve, and a later call tries again.
+                # interpreter is shutting down): callers keep the cached
+                # keysets, or the label while none is loaded, and a later
+                # call tries again.
                 return
             self._refresher = refresher
         finally:
