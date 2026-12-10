@@ -53,7 +53,7 @@ from ecsctx.processors import (
     safe_tokenize,
 )
 
-__version__ = "0.17.2"
+__version__ = "0.17.5"
 
 __all__ = [
     # Context

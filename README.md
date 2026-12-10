@@ -764,10 +764,33 @@ class RQHandler:
         return queue.enqueue(func, **kwargs)
 ```
 
+### Worker Lines (`LogContextWorker`)
+
+`@with_log_context` sets the request's context only while the job function runs.
+RQ writes a job's dequeue line before that, and its `Job OK` and `Result is kept`
+lines after it, so on a plain worker those three lines carry the worker's own trace.
+Start the worker with `LogContextWorker` and they carry the request's context too:
+
+```bash
+# django_rq
+python manage.py rqworker default --worker-class ecsctx.contrib.rq.LogContextWorker
+
+# rq
+rq worker default --worker-class ecsctx.contrib.rq.LogContextWorker
+```
+
+- A job queued from a request: RQ's three lines and the job's own lines carry the
+  request's `trace.id` and one new `span.id`, shared by all of them.
+- A job queued with no captured context: nothing is set, so its lines log as on a
+  plain worker.
+- The worker keeps the queue class it is given (django_rq's `DjangoRQ` included),
+  so no `--queue-class` is needed.
+
 ### Context Propagation Details
 
 - **Captures**: `LoggingContext` + `trace_id`
-- **Restores**: `LoggingContext` + new `span_id` + `rq_job.id` in extra
+- **Restores**: `LoggingContext` + new `span_id` + `rq_job.id` in extra (under
+  `LogContextWorker`, the worker's `span_id` for that job)
 - **Passed via**: `kwargs[LOG_CONTEXT_KEY]`
 
 ---
@@ -844,7 +867,7 @@ mask, keeps its arguments.
 **Log processor path** (automatic via `mask_sensitive_data`):
 - When PII is configured (`PII_PROVIDER=file|vault`): detected values become deterministic **HMAC-SHA-256** tokens (`ptok:v1:...`), for fraud correlation. Same input always produces the same token. Where no token can be made (PII not configured, or tokenization failing) the value becomes its type's label, `[EMAIL-MASKED]`; CVV is never tokenized and carries nothing, so it keeps a bracketed label (`[CVV-MASKED]`); a card number is never tokenized either, but its truncation IS carried, so it is bare (`411111******1111`) — under a card key, and with the `pci` pack under any key, including a name or email field. Expiry is not masked at all. A null stays null, and an empty value stays empty.
 - When PII is not configured: detected values become the bare label (`[EMAIL-MASKED]`) — raw PII never appears in logs.
-- Cardholder data is never tokenized: PANs are truncated to `411111******1111` whatever key they sit under — including, with the `pci` pack (the filter's own or the process's), a name or email field, because a keyed hash beside a truncation of the same PAN is the correlation PCI DSS FAQ 1117 warns about. With `pci`, a value that a PII, secret or id key would tokenize becomes its label instead when it holds a run of 12 or more digits among other text: a PAN typed beside a name, and also a long reference number or hex id, since the check fails closed. A value that is a canonical UUID (8-4-4-4-12 hex digits with a hex letter) holds none and keeps its token. In a phone field, a number written after `+` with at most 15 digits (E.164) is the phone number and keeps its token. An email or phone number found in text is judged the same way: with `pci`, `4111111111111111@example.com` is `[EMAIL-MASKED]` and `+4111111111111111` `[PHONE-MASKED]`, not a keyed hash. CVV is always `[CVV-MASKED]`. **Expiry is not masked**: it is Cardholder Data rather than Sensitive Authentication Data, so PCI permits storing it, and masking it only cost the ability to read an expired-card decline. The rule to remember: **brackets mean nothing survived**.
+- Cardholder data is never tokenized: PANs are truncated to `411111******1111` whatever key they sit under — including, with the `pci` pack (the filter's own or the process's), a name or email field, because a keyed hash beside a truncation of the same PAN is the correlation PCI DSS FAQ 1117 warns about. With `pci`, a value that a PII, secret or id key would tokenize becomes its label instead when it holds a run of 12 or more digits among other text: a PAN typed beside a name, and also a long reference number or hex id, since the check fails closed. A value that is a canonical UUID (8-4-4-4-12 hex digits with a hex letter) or a W3C `traceparent` (`<2 hex>-<32 hex>-<16 hex>-<2 hex>`, a hex letter in the trace id) holds none and keeps its token. In a phone field, a number written after `+` with at most 15 digits (E.164) is the phone number and keeps its token. An email or phone number found in text is judged the same way: with `pci`, `4111111111111111@example.com` is `[EMAIL-MASKED]` and `+4111111111111111` `[PHONE-MASKED]`, not a keyed hash. CVV is always `[CVV-MASKED]`. **Expiry is not masked**: it is Cardholder Data rather than Sensitive Authentication Data, so PCI permits storing it, and masking it only cost the ability to read an expired-card decline. The rule to remember: **brackets mean nothing survived**.
 
 **Explicit encryption API** (standalone, NOT part of the log processor pipeline):
 - `protect()` / `reveal()` use **AES-256-GCM** for randomized ciphertext (`penc:v1:<kid>:...`) when reversible encryption is needed. Requires `PII_ACCESS=full`.
@@ -1260,7 +1283,8 @@ check digits is still a card number (`DE89 370400440532013000` →
 letter among them, nothing alphanumeric touching it — is left whole
 (`request 26888535-1296-4273-8ba1-c634e90bf52f failed`), and a card number
 beside one is still truncated; an all-digit string in that shape is read as any
-other digits.
+other digits. A W3C `traceparent` (`<2 hex>-<32 hex>-<16 hex>-<2 hex>`, a
+hex letter in the trace id) is left whole the same way.
 
 Accepted residuals: a card number in groups that are not card-style, glued to a
 word or to a truncation's stars, or split by a range's dash, shows what the rule
@@ -1479,7 +1503,7 @@ Two things no keep rule overrides, not even `KeepRule(lambda value: True)`:
   digits from a 1 or a 2 (epoch milliseconds until 2065), Google Pay's
   `keyExpiration`, which `pan_shaped` reads as a card number and every Google
   Pay token carries; a leaf that is a canonical UUID (8-4-4-4-12 hex with a
-  hex letter), as everywhere in ecsctx; and a leaf that is a whole hex id of
+  hex letter) or a W3C `traceparent`, as everywhere in ecsctx; and a leaf that is a whole hex id of
   24 characters or more holding a hex letter, such as Apple Pay's 64-hex
   `transactionId`: about one random 64-hex id in two hundred holds a 13-19
   digit run that passes Luhn, and reading them cost 1.1% of Apple Pay tokens.
@@ -2255,7 +2279,7 @@ If you use a `common-logs` ingest pipeline, it can enforce ECS field types so ma
 | `PII_ENV` | Environment name for token domain separation | `"unknown"` | Recommended |
 | `PII_TOKEN_KEYSET_PATH` | Path to HMAC token keyset file (file provider) | — | **Yes** for `file` |
 | `PII_REVEAL_KEYSET_PATH` | Path to AES-GCM reveal keyset file (file provider) | — | Only if `PII_ACCESS=full` |
-| `PII_VAULT_ADDR` | Vault server URL (vault provider) | — | **Yes** for `vault` |
+| `PII_VAULT_ADDR` | Vault server URL (vault provider). Must be `https://`; `http://` only for localhost, 127.0.0.1 or ::1 | — | **Yes** for `vault` |
 | `PII_VAULT_ROLE_ID_PATH` | File containing AppRole role_id (vault provider) | — | **Yes** for `vault` |
 | `PII_VAULT_SECRET_ID_PATH` | File containing AppRole secret_id (vault provider) | — | **Yes** for `vault` |
 | `PII_VAULT_TOKEN_KEYSET_PATH` | Vault KV path for token keyset (vault provider) | — | **Yes** for `vault` |
@@ -2388,6 +2412,7 @@ from ecsctx.contrib.rq import (
     with_log_context,       # Decorator for RQ job functions
     capture_log_context,    # Capture context for manual enqueue
     LOG_CONTEXT_KEY,        # Key used in kwargs for context data
+    LogContextWorker,       # Worker class: RQ's own job lines carry the context too
 )
 ```
 
@@ -2503,7 +2528,8 @@ ecsctx/
     │   └── log_context.py     # install_celery_hooks, signal handlers
     └── rq/
         ├── __init__.py        # RQ exports
-        └── log_context.py     # @with_log_context, capture_log_context
+        ├── log_context.py     # @with_log_context, capture_log_context
+        └── worker.py          # LogContextWorker
 ```
 
 ---
