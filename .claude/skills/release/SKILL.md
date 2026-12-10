@@ -41,7 +41,9 @@ fix/feature PR merged to main          version in pyproject.toml is still the ol
 5. **Verify it shipped**, all three:
    - the Release run for the merge commit is green, with job `publish` run (not skipped);
    - `git ls-remote --tags origin | grep vX.Y.Z` shows the tag on the merge commit;
-   - PyPI lists it: `curl -s https://pypi.org/pypi/ecsctx/json | python3 -c "import json,sys; print(json.load(sys.stdin)['info']['version'])"`.
+   - PyPI has it: `curl -s -o /dev/null -w "%{http_code}\n" https://pypi.org/pypi/ecsctx/X.Y.Z/json` prints 200.
+     Ask for the version itself: the "latest" JSON (`/pypi/ecsctx/json`) is cached and showed the old
+     version for several minutes after the 0.17.6 upload.
 6. **Tell the consumers**: post in the ticket's thread that X.Y.Z is on PyPI and who bumps which service
    (draft shown to Ankit first). For the Vault fix this was Connect (Mojtahedi, #163352).
 
