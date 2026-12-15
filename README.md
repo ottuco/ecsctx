@@ -323,6 +323,7 @@ INSTALLED_APPS = [
     # ... your apps
 ]
 CID_GENERATE = True
+CID_GENERATOR = new_trace_id   # from ecsctx import new_trace_id — W3C id, not a dashed UUID
 CID_HEADER = "HTTP_TRACEPARENT"
 
 # PII is auto-configured from PII_TOKEN_KEYSET_PATH env var
@@ -683,11 +684,13 @@ install_celery_hooks()
 
 | Signal | When | What |
 |--------|------|------|
-| `before_task_publish` | View calls `task.apply_async()` | Snapshots current `LoggingContext` into task headers |
-| `task_prerun` | Worker picks up task | Restores context + generates **new** `span_id` + adds `celery_task` metadata |
-| `task_postrun` | Task finishes | Resets context (prevents leakage to next task) |
+| `before_task_publish` | View calls `task.apply_async()` | Snapshots current `LoggingContext` and trace id into task headers. Only a request or a task (a context with a span) sends its trace; beat or a shell sends none, so each run gets a fresh one |
+| `task_prerun` | Worker picks up task | Restores context, sets django-cid's trace id to the caller's (or a **fresh** one when none came), generates a **new** `span_id`, adds `celery_task` metadata |
+| `task_postrun` | Task finishes, or raises | Resets context and trace id (prevents leakage to next task) |
 
 **Key insight**: `trace.id` is preserved across the entire chain (same distributed trace). `span_id` is unique per task execution (different process boundary).
+Inside a task, `build_traceparent()` returns `00-<the task's trace.id>-<its span>-01`, so a call to Connect from the task joins the request's trace.
+A task run eagerly (`apply()`, `task_always_eager`) with no headers stays in its caller's trace, under a new span.
 
 ### View-Dispatched Tasks: Context is FREE
 
@@ -712,6 +715,7 @@ def process_webhook(self, enterprise_id, store_id):
 ### Beat-Dispatched Tasks: Start from ZERO
 
 Celery Beat has no `LoggingContext` to propagate. **You MUST bind everything at line 1.**
+Each run gets its own fresh `trace.id` (and span), so two runs never share a trace.
 
 ```python
 @app.task(bind=True, max_retries=3)
@@ -726,7 +730,7 @@ def process_payment_inquiry(self, merchant_id, session_id):
 | Trigger | Context status | Action |
 |---------|---------------|--------|
 | `task.apply_async()` from view/task | Auto-propagated | Only bind NEW fields |
-| Celery Beat schedule | Empty | Bind ALL fields at line 1 |
+| Celery Beat schedule | Empty, fresh `trace.id` per run | Bind ALL fields at line 1 |
 | `self.retry()` | Preserved across retries | No re-binding needed |
 
 ---
@@ -815,9 +819,18 @@ Handled automatically by `CidMiddleware` + `LoggingContextMiddleware`:
 
 ```python
 # settings.py
+from ecsctx import new_trace_id
+
 CID_GENERATE = True
+CID_GENERATOR = new_trace_id  # a request with no traceparent gets a W3C trace id
 CID_HEADER = "HTTP_TRACEPARENT"
 ```
+
+Without `CID_GENERATOR`, django-cid makes a dashed UUID (36 characters).
+`get_trace_id()` converts one to its 32 hex digits, but set the generator: other
+readers of the cid (django-cid's response header, `CidContextFilter`) see it as made.
+`build_traceparent()` returns `None` for a trace id that is not W3C (32 lowercase
+hex, not all zeros): a W3C receiver would reject the header and start a new trace.
 
 ### Outbound: Propagating Trace Context
 

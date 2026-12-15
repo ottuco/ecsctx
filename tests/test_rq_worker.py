@@ -208,5 +208,6 @@ class TestWorkerKeepsRunning:
         )
 
         done = next(line for line in _lines(output) if "done, quitting" in line["message"])
-        assert (_trace(done), _span(done)) == (WORKER_CID, None)
+        # get_trace_id() reads a dashed UUID cid as its 32 hex digits (#160121).
+        assert (_trace(done), _span(done)) == (WORKER_CID.replace("-", ""), None)
         assert get_logging_context() == LoggingContext()

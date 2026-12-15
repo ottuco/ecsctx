@@ -17,6 +17,7 @@ from ecsctx.context import (
     get_logging_context,
     get_trace_id,
     logging_context,
+    new_trace_id,
     reset_logging_context,
 )
 from ecsctx.ecs_validator import ecs_validator
@@ -64,6 +65,7 @@ __all__ = [
     "reset_logging_context",
     "build_traceparent",
     "logging_context",
+    "new_trace_id",
     # Formatters
     "ECSFormatter",
     # Processors

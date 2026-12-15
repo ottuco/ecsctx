@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `new_trace_id()`: a W3C trace id, 32 lowercase hex. Set `CID_GENERATOR = new_trace_id`
+  next to `CID_GENERATE = True`: a request with no `traceparent` then gets a trace id
+  that Connect accepts, where django-cid's default (a dashed UUID) made
+  `build_traceparent()` send a header Connect rejects (#160121).
+
 ### Fixed
 
 - A stdlib log line's ECS fields reach the JSON: `ecs_event`, `http`, `url`, `error` and
@@ -11,6 +18,31 @@
   `url` string would conflict with the ECS mapping) (`STDLIB_EXTRA_FIELDS`,
   `ecsctx.contrib.django.logging`). `labels` passed this way replace the labels bound in
   the logging context, as `labels=` on a structlog line does (#163593).
+- Celery: a task's trace reaches django-cid, not only its log lines. `task_prerun`
+  sets the cid to the caller's trace, or to a fresh one when none was propagated, and
+  a span of the task's own; `task_postrun` resets both. Inside a task,
+  `build_traceparent()` now returns `00-<the task's trace.id>-<span>-01`, where it
+  returned `None` or the worker process's id (#160121).
+- Celery: every beat run gets its own trace. The publish hook read the trace through
+  django-cid, which with `CID_GENERATE` made one id per process (on the first log line)
+  and sent it with every task; it now sends a trace only from a request or a task (a
+  context with a span), so beat and a shell send none, and a prefork child no longer
+  carries one task's trace into the next (#160121). In a request the span comes from
+  `LoggingContextMiddleware`: a service that runs `CidMiddleware` without it now sends
+  no trace with its tasks, and each task starts its own.
+- Celery: an eager task with no headers keeps its caller's trace, under a new span.
+  The trace's flags are not carried into a task: one sends `-01` (sampled), as a task
+  did before, whatever flags the request arrived with.
+- `get_trace_id()` converts a dashed UUID cid to its 32 hex digits, and
+  `build_traceparent()` returns `None` for a trace id that is not W3C (32 lowercase
+  hex, not all zeros) rather than a header the receiver rejects. `get_trace_flags()`
+  returns `01` unless the cid's flags are two hex digits (#160121).
+
+### Changed
+
+- A service on django-cid's default generator logs `trace.id` as 32 hex
+  (`97e039f11c4b…`) where it logged the dashed UUID (`97e039f1-1c4b-…`). A saved
+  search or dashboard on the dashed form misses lines from this version on.
 
 ## v0.17.6 (2026-12-10)
 
