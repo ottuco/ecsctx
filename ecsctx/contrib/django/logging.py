@@ -110,6 +110,35 @@ CELERY_LOGGERS_DEBUG: dict = {
 # =============================================================================
 
 
+# The `extra=` keys a stdlib log line may carry into the JSON (#163593). Only
+# the top level is checked: each must be an object, but its fields are not
+# (`http={"request": "POST"}` still ships, a conflict one level down).
+STDLIB_EXTRA_FIELDS = ("ecs_event", "http", "url", "error", "labels")
+
+
+def _own_extra_fields(logger, method_name, event_dict):
+    """Keep a listed field a line's `extra=` gave only if it is an object, as a copy.
+
+    Each is an ECS object (`url.full`, `error.type`); a flat string under one is
+    a mapping conflict that can cost the whole line at index time, so it is
+    dropped, as every `extra=` key was before #163593. An object is copied: the
+    chain writes into these dicts (`event_contract` adds `labels.log_contract`
+    and may set `ecs_event.outcome`), and they are the caller's, often reused
+    across calls. Only what `extra=` carried: a value bound through structlog
+    contextvars (merge_contextvars runs first) is left as it was. Runs right
+    after ExtraAdder.
+    """
+    extra = getattr(event_dict.get("_record"), "__dict__", {})
+    for key in STDLIB_EXTRA_FIELDS:
+        if key not in extra:
+            continue
+        if isinstance(extra[key], dict):
+            event_dict[key] = dict(extra[key])
+        else:
+            event_dict.pop(key, None)
+    return event_dict
+
+
 def get_logging_config(
     root_level: str = "INFO",
     handler_level: str = "DEBUG",
@@ -197,6 +226,16 @@ def get_logging_config(
                         ]
                     ),
                     callsite_ecs_fields,
+                    # A stdlib library (ottu-py) passes its ECS fields as
+                    # `extra=`; only these keys ship, so Django's own
+                    # `extra={"request": ...}` and any other stay dropped.
+                    # They are the caller's explicit fields: added before
+                    # error_ecs_fields (which merges exc_info into a caller's
+                    # `error`, keeping its stack trace), contextvars_injector
+                    # (which fills only what is missing), event_contract (which
+                    # reads ecs_event) and masking.
+                    structlog.stdlib.ExtraAdder(allow=STDLIB_EXTRA_FIELDS),
+                    _own_extra_fields,
                     error_ecs_fields,
                     contextvars_injector,
                     event_contract,

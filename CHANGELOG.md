@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A stdlib log line's ECS fields reach the JSON: `ecs_event`, `http`, `url`, `error` and
+  `labels` passed as `extra=` (as ottu-py logs `net.*` events) render as `event.*`,
+  `http`, `url`, `error` and `labels`, masked as any other line. Every other `extra=`
+  key is still dropped, and so is a listed one whose value is not an object (a flat
+  `url` string would conflict with the ECS mapping) (`STDLIB_EXTRA_FIELDS`,
+  `ecsctx.contrib.django.logging`). `labels` passed this way replace the labels bound in
+  the logging context, as `labels=` on a structlog line does (#163593).
+
 ## v0.17.6 (2026-12-10)
 
 ### Fixes
