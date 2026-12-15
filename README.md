@@ -818,16 +818,23 @@ rq worker default --worker-class ecsctx.contrib.rq.LogContextWorker
 
 - A job queued from a request: RQ's three lines and the job's own lines carry the
   request's `trace.id` and one new `span.id`, shared by all of them.
-- A job queued with no captured context: nothing is set, so its lines log as on a
-  plain worker.
+- A job queued with no captured context: the worker sets nothing, so RQ's three lines
+  log as on a plain worker. The job's own lines and its outbound calls run in a
+  fresh trace (see below).
 - The worker keeps the queue class it is given (django_rq's `DjangoRQ` included),
   so no `--queue-class` is needed.
 
 ### Context Propagation Details
 
-- **Captures**: `LoggingContext` + `trace_id`
+- **Captures**: `LoggingContext` + `trace_id`. A trace is captured only inside a
+  request or a job (a context with a span). A scheduler or a shell that queues jobs
+  sends none, since django-cid's one id per process would give every job the same trace.
 - **Restores**: `LoggingContext` + new `span_id` + `rq_job.id` in extra (under
-  `LogContextWorker`, the worker's `span_id` for that job)
+  `LogContextWorker`, the worker's `span_id` for that job), and the trace in
+  django-cid for the job's run, reset afterwards. `build_traceparent()` inside the
+  job sends the request's trace. A job queued with no trace starts a fresh W3C
+  trace for each run. A job that runs inside its caller (a sync queue, `ASYNC: False`)
+  keeps the caller's trace under a new span.
 - **Passed via**: `kwargs[LOG_CONTEXT_KEY]`
 
 ---
