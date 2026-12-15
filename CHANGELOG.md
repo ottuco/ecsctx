@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- RQ: a job's trace reaches django-cid, not only its log lines. `with_log_context` sets
+  the cid to the trace the job was queued in for the job's run and resets it after, so
+  `build_traceparent()` inside a job sends the request's trace, where it returned the
+  worker process's trace or `None`. A job queued with no trace (a scheduler, a shell)
+  starts a fresh W3C trace for each run. A job queued inside a request or job with a
+  context but no trace gets a fresh one that `LogContextWorker` shares with RQ's own
+  lines. A job that runs inside its caller (a sync queue) keeps the caller's trace.
+  The request's trace flags are not carried into a job: it sends `-01` (#160121).
+- RQ: `capture_log_context()` sends a trace only from a request or a job (a context with
+  a span), as the Celery publish hook does. A scheduler that had logged a line sent
+  django-cid's one trace for the process with every job it queued (#160121). In a
+  request the span comes from `LoggingContextMiddleware`: a service that runs
+  `CidMiddleware` without it now sends no trace with its jobs, and each job starts its own.
+
 ## v0.18.0 (2026-12-15)
 
 ### Added

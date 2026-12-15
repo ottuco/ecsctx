@@ -23,9 +23,9 @@ class LogContextWorker(Worker):
     """Sets a job's request context from its dequeue line to its result line.
 
     A job queued with no captured context gets nothing set, so its lines log as
-    on a plain worker. The work horse is forked inside that span, so it inherits
-    the context, and `with_log_context` keeps its span: RQ's lines and the job's
-    share one `span.id`.
+    on a plain worker. The work horse is forked inside that context, so it
+    inherits it, and `with_log_context` keeps it whole: RQ's lines and the job's
+    share one `span.id` and one `trace.id`.
     """
 
     def __init__(self, *args, **kwargs):
