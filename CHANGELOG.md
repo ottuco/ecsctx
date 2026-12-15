@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.19.0 (2026-12-15)
+
+### Fixes
+- Merge pull request #107 from ottuco/feature/160121 (3ab9a12)
+- fix(rq): a job's trace reaches django-cid; a job queued with none starts a fresh one (#160121) (2fded79)
+
+### Other
+- docs(changelog): v0.18.0 carries its release notes, not the commit list (#160121) (70f47a8)
+
+
 ## Unreleased
 
 ### Fixed
