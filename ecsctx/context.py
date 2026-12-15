@@ -22,11 +22,14 @@ ECS Field Mapping:
 from __future__ import annotations
 
 import contextlib
+import re
+import secrets
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any
 
 from cid.locals import get_cid
+from cid.locals.context import correlation_id
 
 
 def _validate_labels(labels: dict) -> dict:
@@ -296,26 +299,52 @@ def bind_logging_context(**kwargs) -> Token:
     return set_logging_context(new_ctx)
 
 
-# W3C traceparent format: {version}-{trace-id}-{parent-id}-{flags}
-# trace_id is 32 hex chars, minimum 2 parts needed (version + trace_id)
+# W3C traceparent: {version}-{trace-id}-{parent-id}-{flags}
+# https://www.w3.org/TR/trace-context/#traceparent-header-field-values
 _TRACEPARENT_TRACE_ID_LENGTH = 32
 _TRACEPARENT_MIN_PARTS = 2
+_TRACEPARENT_PARENT_ID_LENGTH = 16
+_TRACEPARENT_FULL_PARTS = 4
+_W3C_TRACE_ID = re.compile(r"[0-9a-f]{32}")
+_W3C_FLAGS = re.compile(r"[0-9a-f]{2}")
+# django-cid's default generator, uuid.uuid4: 8-4-4-4-12 hex.
+_DASHED_UUID_LENGTH = 36
+_DASHED_UUID = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+)
 
 
-def get_trace_id() -> str | None:
+def new_trace_id() -> str:
+    """A fresh W3C trace id: 32 lowercase hex characters.
+
+    Set it as django-cid's generator, so a request that arrives without a
+    ``traceparent`` gets a trace id that Connect and other W3C services accept::
+
+        # settings.py
+        from ecsctx import new_trace_id
+
+        CID_GENERATE = True
+        CID_GENERATOR = new_trace_id
+
+    django-cid's own default is a dashed UUID (36 characters), which is not a
+    W3C trace id.
     """
-    Get parsed trace_id from CID middleware.
+    return secrets.token_hex(16)
 
-    Handles W3C traceparent format by extracting the trace_id segment.
-    traceparent format: {version}-{trace-id}-{parent-id}-{flags}
-    Example: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
 
-    Returns:
-        32-char trace_id if traceparent format, otherwise raw CID value
+def _trace_id_from_cid(cid: str | None) -> str | None:
+    """The trace id a django-cid value carries.
+
+    A W3C traceparent gives its trace-id segment, and a dashed UUID (django-cid's
+    default generator) its 32 hex digits. Any other value is returned as it is,
+    so a service's own correlation id still joins its log lines.
     """
-    cid = get_cid()
     if not cid:
         return None
+    # Runs on every log line: the length check skips the regex for the usual
+    # 32-hex or traceparent cid.
+    if len(cid) == _DASHED_UUID_LENGTH and _DASHED_UUID.fullmatch(cid):
+        return cid.replace("-", "").lower()
     if "-" in cid:
         parts = cid.split("-")
         if (
@@ -326,9 +355,51 @@ def get_trace_id() -> str | None:
     return cid
 
 
-# W3C traceparent requires 16 hex chars for parent-id, 4 parts total
-_TRACEPARENT_PARENT_ID_LENGTH = 16
-_TRACEPARENT_FULL_PARTS = 4
+def get_trace_id() -> str | None:
+    """
+    Get parsed trace_id from CID middleware.
+
+    Handles W3C traceparent format by extracting the trace_id segment.
+    traceparent format: {version}-{trace-id}-{parent-id}-{flags}
+    Example: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
+
+    A dashed UUID (django-cid's default ``CID_GENERATOR``) is converted to its
+    32 hex digits. With ``CID_GENERATE`` on and no cid set, django-cid makes
+    one and keeps it for the rest of the context.
+
+    Returns:
+        32-char trace_id if traceparent or UUID format, otherwise raw CID value
+    """
+    return _trace_id_from_cid(get_cid())
+
+
+def peek_trace_id() -> str | None:
+    """The trace id set in this context, without django-cid making one.
+
+    ``get_trace_id()`` asks django-cid, which with ``CID_GENERATE`` on makes an
+    id when none is set and keeps it for the rest of the context: a beat
+    scheduler or a worker process would then give every task it publishes the
+    same trace. Use this where a missing trace must stay missing.
+    """
+    return _trace_id_from_cid(correlation_id.get())
+
+
+def set_trace_id(trace_id: str | None) -> Token:
+    """Set the trace id django-cid holds, returning a token for ``reset_trace_id``.
+
+    For code that starts a unit of work outside a request (a Celery task, a
+    job): afterwards ``get_trace_id()``, every log line and
+    ``build_traceparent()`` read this trace.
+    """
+    return correlation_id.set(trace_id)
+
+
+def reset_trace_id(token: Token) -> None:
+    """Restore the trace id ``set_trace_id`` replaced."""
+    # As reset_logging_context: a token from another context, or used twice,
+    # must not raise out of a signal handler.
+    with contextlib.suppress(ValueError, RuntimeError):
+        correlation_id.reset(token)
 
 
 def get_trace_flags() -> str:
@@ -338,13 +409,19 @@ def get_trace_flags() -> str:
     traceparent format: {version}-{trace-id}-{parent-id}-{flags}
     Example: 00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01
 
+    Inside a Celery task the cid is the bare trace id that ``task_prerun`` sets
+    (the task header carries only the trace id), so this returns "01" there even
+    when the request's traceparent said "00". ``build_traceparent()`` then sends
+    "01" from the task: carry the flags in the task header if a receiver samples
+    on them.
+
     Returns:
         2-char hex flags (e.g., "01" for sampled), defaults to "01" if not available
     """
     cid = get_cid()
     if cid and "-" in cid:
         parts = cid.split("-")
-        if len(parts) >= _TRACEPARENT_FULL_PARTS:
+        if len(parts) >= _TRACEPARENT_FULL_PARTS and _W3C_FLAGS.fullmatch(parts[3]):
             return parts[3]
     return "01"  # Default: sampled
 
@@ -375,10 +452,19 @@ def build_traceparent() -> str | None:
 
     Returns:
         W3C traceparent header string, or None if trace context unavailable
+        or the trace id is not a W3C one (32 lowercase hex, not all zeros):
+        a W3C receiver rejects such a header and starts a new trace anyway.
     """
-    trace_id = get_trace_id()
+    # Span first: get_trace_id() asks django-cid, which with CID_GENERATE makes
+    # a cid and keeps it for the context. Outside a request or a task (beat, a
+    # shell) there is no span, and no header to build, so none should be made.
     span_id = get_span_id()
-    if not trace_id or not span_id:
+    if not span_id:
+        return None
+    trace_id = get_trace_id()
+    if not trace_id:
+        return None
+    if not _W3C_TRACE_ID.fullmatch(trace_id) or trace_id == "0" * 32:
         return None
 
     # Convert UUID span_id to 16-char hex (W3C requires 16 hex chars for parent-id)
