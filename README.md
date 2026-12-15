@@ -285,7 +285,9 @@ The built-in `ROOT_ALLOWLIST` is never reduced — configured fields only extend
 
 ```bash
 pip install ecsctx                       # Core only (framework-agnostic, e.g., FastAPI)
-pip install ecsctx[django]               # With Django support
+pip install ecsctx[django]               # With Django support (no DRF)
+pip install ecsctx[django,drf]           # With Django REST framework (`api_logging`)
+pip install ecsctx[django,ninja]         # With django-ninja 1.6+ (`ninja_api_logging`)
 pip install ecsctx[django,celery]        # With Django + Celery
 pip install ecsctx[django,rq]            # With Django + RQ
 pip install ecsctx[django,auditlog]      # With Django + auditlog integration
@@ -484,7 +486,9 @@ MIDDLEWARE = [
 
 ### @api_logging Decorator
 
-For Public DRF/Django views, automatically logs the request received and the response sent:
+For Public DRF/Django views, automatically logs the request received and the response sent.
+Needs Django REST framework: `pip install ecsctx[django,drf]` (the `django` extra no longer
+installs it, so a django-ninja service ships without DRF):
 
 ```python
 from ecsctx.contrib.django.decorators import api_logging
@@ -516,6 +520,35 @@ that shares its segment with other text (a regex route's
 `LoggingContextMiddleware`'s `unhandled_exception` line masks its `url.path`
 the same way. Django's own `django.request` lines ("Internal Server Error:
 <path>") are not ecsctx's, and still carry the path.
+
+### django-ninja: `ninja_api_logging`
+
+The same two lines, events, fields and masking for every operation of a
+`NinjaAPI` (`pip install ecsctx[django,ninja]`, django-ninja 1.6 or later):
+
+```python
+# api.py — never settings.py: django-ninja reads settings when it is imported
+from ninja import NinjaAPI
+from ecsctx.contrib.django.ninja_logging import ninja_api_logging
+
+api = NinjaAPI()
+ninja_api_logging(api)  # before api.urls is built
+
+# Logs: api request received: GET /api/items/<item_id>   (headers, JSON or form body, client IP)
+# Logs: api response sent: GET /api/items/<item_id> (200) (response headers, JSON body)
+```
+
+It wraps ninja's whole handling of an operation (authentication, throttling,
+validation, the view), sync or async, so a refused request is logged too. A
+throttled or invalid request closes with `api.request_rejected` and its reason,
+named by the exception ninja handled, not by its status: a service whose own
+validation handler answers 400 still logs `validation_failed`. `view` is the
+operation's function name. As with DRF, the request line is written once
+authentication has run (just before the view, or just before the response line
+for a refused request), so both lines name the user ninja's auth returned, if it
+is a user, else the session user Django already resolved for the request
+(`LoggingContextMiddleware` resolves it). The logger never looks a user up
+itself: on an async view Django refuses that database query. A file upload's body is not logged.
 
 ---
 
@@ -2407,8 +2440,11 @@ from ecsctx.contrib.django import (
     contextvars_injector,   # Django-aware version (serializes User objects passed in log kwargs)
 )
 
-# Decorators
-from ecsctx.contrib.django.decorators import api_logging
+# Decorators (DRF: ecsctx[drf])
+from ecsctx.contrib.django import api_logging
+
+# django-ninja (ecsctx[django,ninja]; import where the API is built, not in settings)
+from ecsctx.contrib.django.ninja_logging import ninja_api_logging
 
 # Auditlog (import explicitly to avoid circular imports)
 from ecsctx.contrib.django.context_binder import LogContextBinder
@@ -2536,7 +2572,9 @@ ecsctx/
     │   ├── middleware.py      # LoggingContextMiddleware
     │   ├── processors.py     # Django-aware contextvars_injector
     │   ├── logging.py        # get_logging_config, setup_logging, presets
-    │   ├── decorators.py     # @api_logging
+    │   ├── decorators.py     # @api_logging (DRF)
+    │   ├── ninja_logging.py  # ninja_api_logging (django-ninja)
+    │   ├── routes.py         # route, url.path and user fields both share
     │   └── context_binder.py # LogContextBinder (auditlog, import explicitly)
     ├── celery/
     │   ├── __init__.py        # Celery exports

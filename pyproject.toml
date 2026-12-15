@@ -38,8 +38,18 @@ Issues = "https://github.com/ottuco/ecsctx/issues"
 django = [
     "django>=4.2.30",
     "django-ipware>=5.0.0",
-    "djangorestframework>=3.15.2",
     "sentry-sdk>=2.8.0",
+]
+# Django REST framework services: `api_logging` wraps DRF views.
+drf = [
+    "djangorestframework>=3.15.2",
+]
+# django-ninja services: `ninja_logging.ninja_api_logging(api)` logs every operation (needs ninja 1.6:
+# on 1.5 add_decorator skips routers added before it). `ecsctx[ninja]` alone installs it: the logger needs the
+# django extra (ipware, and sentry-sdk, which the middleware imports), so the extra pulls it in.
+ninja = [
+    "ecsctx[django]",
+    "django-ninja>=1.6.0",
 ]
 auditlog = [
     "django-auditlog>=3.0",
@@ -62,6 +72,9 @@ test = [
     # import the real packages.
     "rq==1.16.2",
     "celery>=5.6.2",
+    # Keep in sync with the drf/ninja extras: both integrations are tested.
+    "djangorestframework>=3.15.2",
+    "django-ninja>=1.6.0",
     "sentry-sdk>=2.8.0",
     "structlog-sentry>=2.2.1",
     "fakeredis>=2.41.0",

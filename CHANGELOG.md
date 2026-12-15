@@ -8,6 +8,12 @@
   next to `CID_GENERATE = True`: a request with no `traceparent` then gets a trace id
   that Connect accepts, where django-cid's default (a dashed UUID) made
   `build_traceparent()` send a header Connect rejects (#160121).
+- `ecsctx.contrib.django.ninja_logging.ninja_api_logging(api)`: the request and response
+  lines `api_logging` writes for DRF views, for every operation of a django-ninja API
+  (sync and async), with the same `api.*` events and masking. A throttled or invalid
+  request is `api.request_rejected`, named by the exception ninja handled. Install
+  `ecsctx[django,ninja]` (django-ninja 1.6 or later; `ecsctx[ninja]` alone also pulls in
+  the `django` extra) (#163591).
 
 ### Fixed
 
@@ -40,6 +46,12 @@
 
 ### Changed
 
+- **Breaking for DRF services:** the `django` extra no longer installs Django REST
+  framework. A service that uses `api_logging` installs `ecsctx[django,drf]`; one that
+  already lists `djangorestframework` itself needs nothing. `import ecsctx.contrib.django`
+  works without DRF, and `from ecsctx.contrib.django import api_logging` still works with
+  it; without it, that import says which extra to install. `api_logging` is no longer in
+  the package's `__all__`, so `import *` works without DRF (#163591).
 - A service on django-cid's default generator logs `trace.id` as 32 hex
   (`97e039f11c4b…`) where it logged the dashed UUID (`97e039f1-1c4b-…`). A saved
   search or dashboard on the dashed form misses lines from this version on.
