@@ -3,7 +3,8 @@ from ipware import get_client_ip
 from rest_framework.exceptions import APIException, Throttled, ValidationError
 from rest_framework.response import Response
 
-from ecsctx.contrib.django.routes import loggable_path
+from ecsctx.contrib.django.routes import log_user as _log_user
+from ecsctx.contrib.django.routes import loggable_path, route_of
 from ecsctx.events.http import (
     API_REQUEST_RECEIVED,
     API_REQUEST_REJECTED,
@@ -16,25 +17,6 @@ from ecsctx.events.timing import Timer
 logger = structlog.get_logger(__name__)
 
 
-def _log_user(user):
-    """ECS ``user.*`` fields for an authenticated user, or ``None``.
-
-    Emits ``user.id`` (stable identifier — int pk or SSO uuid) and ``user.name``
-    (the username — ``user.name`` is the ECS field for it, see
-    https://www.elastic.co/docs/reference/ecs/ecs-user). The root ``user`` block is
-    not touched by ``mask_sensitive_data`` (which only scrubs headers/body/payload
-    containers), so these values are logged as-is.
-    """
-    if not (user and getattr(user, "is_authenticated", False)):
-        return None
-
-    fields = {"id": str(user.pk)}
-    name = user.get_username()
-    if name:
-        fields["name"] = name
-    return fields
-
-
 def _resolved_user(request):
     """The user DRF's authentication resolved for ``request``, or ``None``.
 
@@ -45,20 +27,6 @@ def _resolved_user(request):
     return vars(request).get("_user") if request is not None else None
 
 
-def _route(request):
-    """The URL pattern the request matched, e.g. ``/v1/cards/<str:token>/``.
-
-    The path put whatever the URL carries into the message -- a card token, a
-    payment id -- so no two lines grouped, and a token is a credential. Every
-    request to a view matches the same route. A view called without URL
-    resolution (``APIRequestFactory`` in a test) has no match, and names its
-    path.
-    """
-    if (match := request.resolver_match) is None:
-        return request.path
-    return f"/{match.route}"
-
-
 def api_logging(view_cls):
     """
     Log the request this service received and the response it sent, for DRF views.
@@ -66,7 +34,7 @@ def api_logging(view_cls):
     - request received: logged in initial() with request headers, body, client IP,
       user agent
     - response sent: logged in dispatch() with response status, headers, body
-    - Both messages name the route, not the path (_route); url.path is the path
+    - Both messages name the route, not the path (route_of); url.path is the path
       with its classified route parameters masked (loggable_path)
     - Masking/tokenization handled by mask_sensitive_data processor
     - Field explosion prevented by ES flattened type mapping
@@ -194,7 +162,7 @@ def api_logging(view_cls):
                     logger.info(
                         "api request received: %s %s",
                         request.method,
-                        _route(request),
+                        route_of(request),
                         **log_kwargs,
                     )
                 except Exception:  # noqa: BLE001, S110 - logging never alters request handling
@@ -299,7 +267,7 @@ def api_logging(view_cls):
             log_level(
                 "api response sent: %s %s (%s)",
                 request.method,
-                _route(request),
+                route_of(request),
                 status_code,
                 **log_payload,
             )

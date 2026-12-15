@@ -7,7 +7,9 @@ Django middleware and processors; the `contextvars_injector` lazily imports the 
 - `processors.py` - Django-aware `contextvars_injector`
 - `logging.py` - `get_logging_config()`, `setup_logging()`, presets (`RQ_LOGGERS`, `CELERY_LOGGERS`)
 - `checks.py` - masking boot check, auto-registered as a Django system check on import
-- `routes.py` - `loggable_path()`: `url.path` with credential route parameters masked, for `api_logging` and the middleware's `unhandled_exception`
+- `routes.py` - `loggable_path()`: `url.path` with credential route parameters masked, for `api_logging`, `ninja_api_logging` and the middleware's `unhandled_exception`; `route_of()` and `log_user()`, the route and `user.*` fields both API loggers share (free of DRF and ninja)
+- `decorators.py` - `api_logging` (DRF). Loaded lazily by the package `__getattr__`, never at import: DRF is the `drf` extra, not part of `django`
+- `ninja_logging.py` - `ninja_api_logging(api)` (django-ninja 1.6+, `add_decorator(mode="view")`: on 1.5 it skips routers added before the call, silently). Never imported by the package: ninja reads Django settings on import, and settings.py imports `ecsctx.contrib.django`
 
 ## Critical Context
 - `LogContextBinder` NOT in `__all__` - must import explicitly to avoid circular imports during Django setup
@@ -21,6 +23,7 @@ Django middleware and processors; the `contextvars_injector` lazily imports the 
 
 ## Dependencies
 - `django-ipware` for `get_client_ip()`
+- `djangorestframework` (`drf` extra) for `api_logging`; `django-ninja` (`ninja` extra) for `ninja_api_logging`
 - `sentry-sdk` for trace correlation
 - `django-auditlog` for `LogContextBinder` (optional)
 
