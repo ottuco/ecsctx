@@ -2,21 +2,6 @@
 
 ## v0.18.0 (2026-12-15)
 
-### Features
-- Merge pull request #104 from ottuco/feature/163591 (3447454)
-- feat(django)!: DRF optional; django-ninja request/response logging (#163591) (3ded76a)
-- feat(celery): a task's trace reaches django-cid; W3C trace ids (#160121) (#103) (6fb97f2)
-
-### Fixes
-- Merge pull request #105 from ottuco/feature/163593 (5c2a923)
-- fix(django): allow-listed stdlib extra= ECS fields reach the JSON (#163593) (2cc1201)
-
-### Other
-- docs: a project skill for releasing ecsctx (#163351) (#101) (8d978db)
-
-
-## Unreleased
-
 ### Added
 
 - `new_trace_id()`: a W3C trace id, 32 lowercase hex. Set `CID_GENERATOR = new_trace_id`
