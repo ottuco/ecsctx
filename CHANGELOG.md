@@ -1,34 +1,28 @@
 # Changelog
 
-## v0.19.0 (2026-12-15)
-
-### Fixes
-- Merge pull request #107 from ottuco/feature/160121 (3ab9a12)
-- fix(rq): a job's trace reaches django-cid; a job queued with none starts a fresh one (#160121) (2fded79)
-
-### Other
-- docs(changelog): v0.18.0 carries its release notes, not the commit list (#160121) (70f47a8)
-
-
-## Unreleased
+## [0.19.0] - 2026-12-15
 
 ### Fixed
 
-- RQ: a job's trace reaches django-cid, not only its log lines. `with_log_context` sets
-  the cid to the trace the job was queued in for the job's run and resets it after, so
-  `build_traceparent()` inside a job sends the request's trace, where it returned the
-  worker process's trace or `None`. A job queued with no trace (a scheduler, a shell)
-  starts a fresh W3C trace for each run. A job queued inside a request or job with a
-  context but no trace gets a fresh one that `LogContextWorker` shares with RQ's own
-  lines. A job that runs inside its caller (a sync queue) keeps the caller's trace.
-  The request's trace flags are not carried into a job: it sends `-01` (#160121).
-- RQ: `capture_log_context()` sends a trace only from a request or a job (a context with
-  a span), as the Celery publish hook does. A scheduler that had logged a line sent
-  django-cid's one trace for the process with every job it queued (#160121). In a
-  request the span comes from `LoggingContextMiddleware`: a service that runs
-  `CidMiddleware` without it now sends no trace with its jobs, and each job starts its own.
+- RQ: a call made from inside a job sent the wrong `traceparent`. `build_traceparent()`
+  returned the worker process's trace, or `None`, because only the job's log lines
+  carried its trace, not django-cid. `with_log_context` now sets the cid to the trace the
+  job was queued in for the job's run and resets it after, so a call from the job sends
+  the request's trace (#160121).
+  - A job queued with no trace (a scheduler, a shell) starts a fresh W3C trace for each
+    run.
+  - A job queued inside a request or job that had a context but no trace gets a fresh
+    one, which `LogContextWorker` shares with RQ's own lines.
+  - A job that runs inside its caller (a sync queue) keeps the caller's trace.
+  - The request's trace flags are not carried into a job: it sends `-01` (sampled).
+- RQ: every scheduled job gets its own trace. With `CID_GENERATE` on, a scheduler sent
+  django-cid's one trace for the process with every job it queued.
+  `capture_log_context()` now sends a trace only from a request or a job (a context with
+  a span), as the Celery publish hook does. In a request the span comes from
+  `LoggingContextMiddleware`: a service that runs `CidMiddleware` without it now sends no
+  trace with its jobs, and each job starts its own (#160121).
 
-## v0.18.0 (2026-12-15)
+## [0.18.0] - 2026-12-15
 
 ### Added
 
@@ -42,6 +36,18 @@
   request is `api.request_rejected`, named by the exception ninja handled. Install
   `ecsctx[django,ninja]` (django-ninja 1.6 or later; `ecsctx[ninja]` alone also pulls in
   the `django` extra) (#163591).
+
+### Changed
+
+- **Breaking for DRF services:** the `django` extra no longer installs Django REST
+  framework. A service that uses `api_logging` installs `ecsctx[django,drf]`; one that
+  already lists `djangorestframework` itself needs nothing. `import ecsctx.contrib.django`
+  works without DRF, and `from ecsctx.contrib.django import api_logging` still works with
+  it; without it, that import says which extra to install. `api_logging` is no longer in
+  the package's `__all__`, so `import *` works without DRF (#163591).
+- A service on django-cid's default generator logs `trace.id` as 32 hex
+  (`97e039f11c4b…`) where it logged the dashed UUID (`97e039f1-1c4b-…`). A saved
+  search or dashboard on the dashed form misses lines from this version on.
 
 ### Fixed
 
@@ -58,9 +64,9 @@
   `build_traceparent()` now returns `00-<the task's trace.id>-<span>-01`, where it
   returned `None` or the worker process's id (#160121).
 - Celery: every beat run gets its own trace. The publish hook read the trace through
-  django-cid, which with `CID_GENERATE` made one id per process (on the first log line)
-  and sent it with every task; it now sends a trace only from a request or a task (a
-  context with a span), so beat and a shell send none, and a prefork child no longer
+  django-cid, which with `CID_GENERATE` made one id per process (the first time anything
+  asked for it) and sent it with every task; it now sends a trace only from a request or
+  a task (a context with a span), so beat and a shell send none, and a prefork child no longer
   carries one task's trace into the next (#160121). In a request the span comes from
   `LoggingContextMiddleware`: a service that runs `CidMiddleware` without it now sends
   no trace with its tasks, and each task starts its own.
@@ -72,23 +78,38 @@
   hex, not all zeros) rather than a header the receiver rejects. `get_trace_flags()`
   returns `01` unless the cid's flags are two hex digits (#160121).
 
+## [0.17.6] - 2026-12-10
+
+### Added
+
+- `ecsctx.pii.tokenize(value, field_type, *, wait=True)`: with `wait=False` the call
+  never waits for a keyset to load. It raises `PIIKeysetNotReadyError` (new, in
+  `ecsctx.pii`) while the provider has none. The logging path uses it, so a log record
+  is never held up by Vault. `KeysetProvider.token_keyset_if_ready()` is the matching
+  provider method. Its default calls `get_token_keyset()`, so a custom provider needs no
+  change (#163351).
+
 ### Changed
 
-- **Breaking for DRF services:** the `django` extra no longer installs Django REST
-  framework. A service that uses `api_logging` installs `ecsctx[django,drf]`; one that
-  already lists `djangorestframework` itself needs nothing. `import ecsctx.contrib.django`
-  works without DRF, and `from ecsctx.contrib.django import api_logging` still works with
-  it; without it, that import says which extra to install. `api_logging` is no longer in
-  the package's `__all__`, so `import *` works without DRF (#163591).
-- A service on django-cid's default generator logs `trace.id` as 32 hex
-  (`97e039f11c4b…`) where it logged the dashed UUID (`97e039f1-1c4b-…`). A saved
-  search or dashboard on the dashed form misses lines from this version on.
+- Vault provider: once keysets are cached, a caller that finds them stale starts one
+  background refresh and gets the cached keysets at once. It no longer waits for Vault.
+  A failed refresh is retried after 30 seconds (`FAILURE_BACKOFF_SECONDS`) (#163351).
+- Vault down at boot: a log record no longer waits for the first keyset load. Until one
+  loads, a value that would be tokenized gets its label (`[EMAIL-MASKED]`), never the raw
+  value, and tokens resume once a keyset loads. Direct callers (`pii.tokenize()` with
+  the default `wait=True`, `protect()`, `reveal()` and the `get_*_keyset()` methods)
+  still wait for the first load and raise its error, as before (#163351).
 
-## v0.17.6 (2026-12-10)
+### Fixed
 
-### Fixes
-- fix(pii): a failed Vault keyset refresh never blocks a caller (#163351) (#99) (989560c)
-
+- Vault provider: a failed keyset refresh hung the whole process. The refresh logged its
+  warning while holding the provider's lock. Masking the warning's traceback asked the
+  same provider for a keyset, so the thread blocked on its own lock while holding the log
+  handler's lock, and every thread that logged or tokenized waited behind it. Seen in
+  production on 2026-12-10 with `PII_PROVIDER=vault`; requests timed out. A service
+  with `PII_PROVIDER=vault` should upgrade (#163351).
+- Vault provider: a refresh that fails on the reveal keyset no longer leaves a new token
+  keyset beside an old reveal keyset. Both swap in together or not at all (#163351).
 
 ## v0.17.5 (2026-12-02)
 
@@ -1452,3 +1473,6 @@ alone instead of degrading it to an opaque token
 - refactor: simplify contextvars_injector and update README for dynamic merchant_id binding (16a5dbf)
 - refactor: separate Django-specific code into contrib/django (56be223)
 
+[0.19.0]: https://github.com/ottuco/ecsctx/compare/v0.18.0...v0.19.0
+[0.18.0]: https://github.com/ottuco/ecsctx/compare/v0.17.6...v0.18.0
+[0.17.6]: https://github.com/ottuco/ecsctx/compare/v0.17.5...v0.17.6
