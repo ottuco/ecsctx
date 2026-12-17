@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `AuthRejection` reasons for a refused Bearer token on `auth.request_rejected`:
+  `token_malformed` (not a decodable JWT), `token_expired` (past its `exp`) and
+  `token_invalid` (decodes but is refused: signature, issuer, audience, or no key for its
+  realm) (#164322).
+
 ## [0.19.0] - 2026-12-15
 
 ### Fixed
