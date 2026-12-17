@@ -153,7 +153,16 @@ class TestAuthReasons:
     token revocations, its failed token requests), declared here so every
     service uses the same values."""
 
-    @pytest.mark.parametrize("reason", ["ACCOUNT_LOCKED", "INVALID_CREDENTIALS"])
+    @pytest.mark.parametrize(
+        "reason",
+        [
+            "ACCOUNT_LOCKED",
+            "INVALID_CREDENTIALS",
+            "TOKEN_MALFORMED",
+            "TOKEN_EXPIRED",
+            "TOKEN_INVALID",
+        ],
+    )
     def test_a_login_refusal_is_an_auth_rejection(self, reason):
         payload = AUTH_REQUEST_REJECTED.ecs(
             outcome=Outcome.FAILURE, reason=getattr(AuthRejection, reason)
