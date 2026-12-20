@@ -30,13 +30,18 @@ class AuthRejection(Reason):
     USER_DEACTIVATED_CACHE = "user_deactivated_cache"
     ACCOUNT_LOCKED = "account_locked"  # too many failed attempts; in cool-off
     INVALID_CREDENTIALS = "invalid_credentials"
+    # the Bearer token is not a decodable JWT (e.g. "null", "undefined", bad segments or encoding)
+    TOKEN_MALFORMED = "token_malformed"
+    TOKEN_EXPIRED = "token_expired"  # a well-formed token past its exp
+    # decodes but is refused: signature, issuer, audience, or no key for its realm
+    TOKEN_INVALID = "token_invalid"
 
 
 AUTH_REQUEST_REJECTED = EventSpec(
     action="auth.request_rejected",
     description=(
-        "A request was refused during authentication: wrong credentials, a locked or "
-        "deactivated account, or a service that may not call."
+        "A request was refused during authentication: wrong credentials, a refused "
+        "Bearer token, a locked or deactivated account, or a service that may not call."
     ),
     level="warning",
     terminal=True,
