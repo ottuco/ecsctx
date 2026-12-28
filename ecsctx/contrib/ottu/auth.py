@@ -33,7 +33,7 @@ class AuthRejection(Reason):
     # the Bearer token is not a decodable JWT (e.g. "null", "undefined", bad segments or encoding)
     TOKEN_MALFORMED = "token_malformed"
     TOKEN_EXPIRED = "token_expired"  # a well-formed token past its exp
-    # decodes but is refused: signature, issuer, audience, or no key for its realm
+    # decodes but is refused: signature, issuer or audience
     TOKEN_INVALID = "token_invalid"
 
 
