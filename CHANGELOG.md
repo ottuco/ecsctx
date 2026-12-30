@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-30
+
 ### Added
 
 - `AuthRejection` reasons for a refused Bearer token on `auth.request_rejected`:
@@ -1482,6 +1484,7 @@ alone instead of degrading it to an opaque token
 - refactor: simplify contextvars_injector and update README for dynamic merchant_id binding (16a5dbf)
 - refactor: separate Django-specific code into contrib/django (56be223)
 
+[0.20.0]: https://github.com/ottuco/ecsctx/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/ottuco/ecsctx/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/ottuco/ecsctx/compare/v0.17.6...v0.18.0
 [0.17.6]: https://github.com/ottuco/ecsctx/compare/v0.17.5...v0.17.6
