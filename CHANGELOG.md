@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.20.0 (2026-12-30)
+
+### Features
+- Merge pull request #110 from ottuco/task/164322-token-reasons (c354be0)
+- feat(auth): token_malformed, token_expired, token_invalid on auth.request_rejected (#164322) (ec75581)
+
+### Other
+- chore: secure coding rules, REVIEW.md and PR template from RUL-SD-003 1.2 (#160366) (#114) (598e613)
+- docs(auth): token_invalid covers signature, issuer and audience only; a missing realm key is not a refused token (#164354) (83b0022)
+- Merge pull request #91 from ottuco/security/161532-ci-pins (6605111)
+- docs(changelog): point the token reasons at their own ticket (#164354) (44c354d)
+- test(auth): token_malformed, token_expired, token_invalid reasons (#164322) (ed8f7dd)
+- Merge pull request #109 from ottuco/task/164263 (44d4918)
+- docs(changelog): v0.17.6, v0.18.0, v0.19.0 follow Keep a Changelog (#164263) (70f1649)
+- Merge main into security/161532-ci-pins (#161532) (35eb322)
+- ci: drop the issue_comment trigger and call our own workflows at @v1 (#161532) (32c3689)
+- ci: pin claude-code-action to v1.0.289, what main's @v1 runs today (#161532) (8ee0743)
+- ci: build with hatchling pinned by hash (build-constraints.txt) (#161532) (88f4a7a)
+- ci: tests in their own jobs; later jobs take the uploads by artifact id (#161532) (05bbea6)
+- ci: weekly Dependabot for action pins; matrix value via env; no default token in claude.yml (#161532) (fe0251b)
+- ci: build and test in read-only jobs; write and publish jobs run no build code (#161532) (0722ec8)
+- ci: pin pypi-publish to v1.14.3, the fix for GHSA-5xjx-3w67-w9x9 (#161532) (ff56463)
+- ci: pin actions to SHAs, minimal permissions, no persisted credentials (#161532) (0efa95c)
+
+
 ## [Unreleased]
 
 ### Added
