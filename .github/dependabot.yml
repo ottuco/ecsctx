@@ -5,6 +5,9 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
+    # This caller follows the organization-managed v1 tag in a private repository.
+    exclude-paths:
+      - ".github/workflows/no-bot-approval.yml"
     schedule:
       interval: weekly
     # Wait 7 days after a release before proposing it.
