@@ -122,11 +122,11 @@ A caller's credentials were accepted; user.id says who and labels.auth_method ho
 
 `from ecsctx.contrib.ottu.auth import AUTH_REQUEST_REJECTED`
 
-A request was refused during authentication: wrong credentials, a locked or deactivated account, or a service that may not call.
+A request was refused during authentication: wrong credentials, a refused Bearer token, a locked or deactivated account, or a service that may not call.
 
 - **Level:** warning; on failure warning. Terminal: `.ecs()` needs an outcome.
 - **ECS:** kind `event`, category `authentication`, type `denied`
-- **Reasons:** `AuthRejection` (`from ecsctx.contrib.ottu.auth import AuthRejection`): `service_not_allowed`, `user_deactivated`, `user_deactivated_cache`, `account_locked`, `invalid_credentials`
+- **Reasons:** `AuthRejection` (`from ecsctx.contrib.ottu.auth import AuthRejection`): `service_not_allowed`, `user_deactivated`, `user_deactivated_cache`, `account_locked`, `invalid_credentials`, `token_malformed`, `token_expired`, `token_invalid`
 - **Carries:** `event.outcome`, `event.reason`, `labels.auth_method`
 
 ### `auth.roles_changed`
